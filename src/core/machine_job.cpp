@@ -109,19 +109,41 @@ Side effective_point_side(const Project& prj, int pi, int* top, int* bottom) {
             if (c.feature == Feature::Component && c.assigned_point == pi) (c.side == Side::Bottom ? b : t)++;
     if (top) *top = t;
     if (bottom) *bottom = b;
-    if (t && !b) return Side::Top;
-    if (b && !t) return Side::Bottom;
+    if (t > b) return Side::Top;      // majority (user: "if the majority of the parts came from bottom ... Flip on")
+    if (b > t) return Side::Bottom;
     return pi >= 0 && pi < (int)prj.model.points.size() ? prj.model.points[pi].machine.side : Side::Top;
+}
+
+MachineSetup resolved_setup(const Project& prj, int pi) {
+    if (pi < 0 || pi >= (int)prj.model.points.size()) return MachineSetup{};
+    MachineSetup ms = prj.model.points[pi].machine;
+    if (!ms.side_auto) return ms;
+    int t = 0, b = 0;
+    const Side e = effective_point_side(prj, pi, &t, &b);
+    if (t || b) { ms.side = e; ms.flipped = e == Side::Bottom; }
+    return ms;
+}
+
+int sync_auto_sides(Project& prj) {
+    int n = 0;
+    for (int i = 0; i < (int)prj.model.points.size(); ++i) {
+        MachineSetup& m = prj.model.points[i].machine;
+        if (!m.side_auto) continue;
+        const MachineSetup r = resolved_setup(prj, i);
+        if (r.side != m.side || r.flipped != m.flipped) { m.side = r.side; m.flipped = r.flipped; ++n; }
+    }
+    if (n) prj.dirty = true;
+    return n;
 }
 
 int linked_point_index(const Project& prj, int point_index) {
     if (point_index < 0 || point_index >= (int)prj.model.points.size()) return -1;
     const ModelPoint& me = prj.model.points[point_index];
     if (me.link <= 0) return -1;
-    const Side mine = effective_point_side(prj, point_index);   // R26: by placements, not the Board side setting
+    const Side mine = resolved_setup(prj, point_index).side;   // R26: by placements (auto), else as set
     for (int i = 0; i < (int)prj.model.points.size(); ++i)
         if (i != point_index && prj.model.points[i].link == me.link && prj.model.points[i].has_machine &&
-            effective_point_side(prj, i) != mine) return i;
+            resolved_setup(prj, i).side != mine) return i;
     return -1;
 }
 
@@ -129,7 +151,7 @@ bool build_machine_job(const Project& prj, int point_index, MachineJob& job, std
     job = MachineJob{};
     if (point_index < 0 || point_index >= (int)prj.model.points.size()) { err = "invalid model point"; return false; }
     const ModelPoint& mp = prj.model.points[point_index];
-    const MachineSetup& ms = mp.machine;
+    const MachineSetup ms = resolved_setup(prj, point_index);   // R26
     const Vec2 origin = ms.has_origin ? ms.origin : prj.virtual_origin;
 
     // v17: an imported program keeps its own name (option juki.program_name, set by the importer);
@@ -145,7 +167,7 @@ bool build_machine_job(const Project& prj, int point_index, MachineJob& job, std
     job.originator = prj.info.originator;
     job.setup_sig = setup_signature(ms, origin);
     job.machine = ms.exporter_id;
-    job.bottom_side = (effective_point_side(prj, point_index) == Side::Bottom) || ms.flipped;   // R26: by placements
+    job.bottom_side = (ms.side == Side::Bottom) || ms.flipped;   // R26: ms = resolved_setup()
     job.single_board = ms.single_board;
     job.options = ms.options;
 
@@ -220,7 +242,7 @@ bool build_machine_job(const Project& prj, int point_index, MachineJob& job, std
     // the fiducials of its LINKED export layer (same link ID, other side). They are physical board positions in the
     // same root board coordinates as every placement, so they go through this side's xf_point() (orientation,
     // flip mirror, origin, offset) exactly like this side's placements -- never the other side's raw machine values.
-    const Side eside = effective_point_side(prj, point_index);   // R26: the side this layer's placements are on
+    const Side eside = ms.side;   // R26: resolved_setup() -- the side this layer's placements are on (auto) or as set
     Side fid_side = eside;
     {
         bool own = false;
@@ -228,7 +250,7 @@ bool build_machine_job(const Project& prj, int point_index, MachineJob& job, std
         if (!own) {
             const int lp = linked_point_index(prj, point_index);
             if (lp >= 0) {
-                const Side ls = effective_point_side(prj, lp);
+                const Side ls = resolved_setup(prj, lp).side;
                 bool theirs = false;
                 for (const Component& c : prj.comps) theirs |= c.feature == Feature::Fiducial && c.side == ls && c.fid_scope != FiducialScope::Local;
                 if (theirs && ls != eside) { fid_side = ls; job.marks_from = prj.model.points[lp].name; }
@@ -389,7 +411,7 @@ bool trace_placement(const Project& prj, int point_index, size_t ci, int im, Pla
     if (point_index < 0 || point_index >= (int)prj.model.points.size()) { err = "invalid model point"; return false; }
     if (ci >= prj.comps.size()) { err = "invalid component"; return false; }
     if (im < 0 || im >= (int)prj.images.size()) { err = "invalid panel image"; return false; }
-    const MachineSetup& ms = prj.model.points[point_index].machine;
+    const MachineSetup ms = resolved_setup(prj, point_index);   // R26
     const Component& c = prj.comps[ci];
     const Vec2 origin = ms.has_origin ? ms.origin : prj.virtual_origin;
     auto add = [&](const std::string& l, const std::string& v) { t.steps.push_back({l, v}); };
@@ -453,7 +475,7 @@ std::vector<ExportIssue> validate_for_export(const Project& prj, int pi) {
     auto E = [&](ExportIssue::Sev s, const std::string& r, const std::string& m) { v.push_back({s, r, m}); };
     if (pi < 0 || pi >= (int)prj.model.points.size()) { E(ExportIssue::Error, "", "Invalid model point."); return v; }
     const ModelPoint& mp = prj.model.points[pi];
-    const MachineSetup& ms = mp.machine;
+    const MachineSetup ms = resolved_setup(prj, pi);   // R26
     if (!mp.has_machine || ms.exporter_id.empty()) E(ExportIssue::Error, "", "Model point '" + mp.name + "' has no machine setup.");
     {   // R14: board / circuit outlines are physical (conveyor size, per-circuit placement limits)
         auto lim = [&](const char* k) { auto it = ms.options.find(k); return it == ms.options.end() ? 0.0 : std::atof(it->second.c_str()); };
@@ -490,8 +512,8 @@ std::vector<ExportIssue> validate_for_export(const Project& prj, int pi) {
         for (auto& im : prj.images)
             if (!std::isfinite(im.rot) || !std::isfinite(im.offset.x) || !std::isfinite(im.offset.y))
                 E(ExportIssue::Error, "", "Transform: panel circuit '" + im.name + "' has an invalid offset or rotation.");
-        // R26: the side is the one its placements are on (effective_point_side), not the Board side setting
-        const Side es = effective_point_side(prj, pi);
+        // R26: ms / m = resolved_setup(): side from the placements (auto) or as set by hand
+        const Side es = m.side;
         if (es == Side::Bottom && !m.flipped)
             E(ExportIssue::Warning, "", "Transform: bottom-side program without board flip: coordinates are written as seen from the top.");
         if (es == Side::Top && m.flipped)
@@ -500,7 +522,8 @@ std::vector<ExportIssue> validate_for_export(const Project& prj, int pi) {
     std::map<std::string, int> refs;
     int n = 0, fids = 0, other_side = 0, th_in_smt = 0;
     int ntop = 0, nbot = 0;
-    const Side eside = effective_point_side(prj, pi, &ntop, &nbot);   // R26
+    effective_point_side(prj, pi, &ntop, &nbot);   // R26: counts only; the side is ms.side (resolved_setup)
+    const Side eside = ms.side;
     const bool mixed = ntop && nbot;
     std::string th_refs;
     std::set<std::string> th_nodrill_pk;
@@ -581,12 +604,13 @@ std::vector<ExportIssue> validate_for_export(const Project& prj, int pi) {
           vjob.marks_from + "' are used (pass-through), mirrored into " + sname + "-side coordinates.");
     // R26 (user): which parts go in which program is the user's call -- never an error, nothing is dropped.
     // A layer whose placements are all on the other side than its Board side setting simply runs that side.
-    if (!mixed && n && eside != ms.side)
-        E(ExportIssue::Info, "", std::string("Board side is set to ") + (ms.side == Side::Bottom ? "Bottom" : "Top") + " but all " + std::to_string(n) +
-          " placements are " + (eside == Side::Bottom ? "bottom" : "top") + "-side parts: exported as the " + (eside == Side::Bottom ? "bottom" : "top") + " side.");
+    if (!ms.side_auto && n && (ms.side == Side::Bottom ? nbot < ntop : ntop < nbot))   // hand-set against the majority
+        E(ExportIssue::Info, "", std::string("Board side is set by hand to ") + (ms.side == Side::Bottom ? "Bottom" : "Top") + " but most placements (" +
+          std::to_string(std::max(ntop, nbot)) + " of " + std::to_string(n) + ") are " + (ntop > nbot ? "top" : "bottom") + "-side parts. Set Board side to Auto to follow them.");
     if (mixed)   // R16 §12: top/bottom separation (kept as a prefix: export_preflight de-duplicates on it)
         E(ExportIssue::Warning, "", "Top/bottom separation: this program holds " + std::to_string(ntop) + " top-side and " + std::to_string(nbot) +
-          " bottom-side placement(s) in one program (exported as the " + sname + " side). Intended? Otherwise assign them to separate layers.");
+          " bottom-side placement(s); all are written, as the " + sname + " side" + (ms.flipped ? " (flipped)" : "") +
+          ". Parts of the other side get that side's coordinates. Intended? Otherwise put them in their own layer.");
     if (!unresolved.empty()) {
         std::string l; int k = 0;
         for (auto& u : unresolved) { if (k++ == 8) { l += ", ..."; break; } l += (l.empty() ? "" : ", ") + u; }

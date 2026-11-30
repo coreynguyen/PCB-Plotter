@@ -295,6 +295,11 @@ enum class PointKind : uint8_t {
     Test
 };
 
+// R26: default SMT export layer names (run order, not physical sides). Projects made before R26 keep "Top SMT" /
+// "Bottom SMT"; nothing depends on a layer's name.
+inline constexpr const char* kSmdSide1 = "SMD Side 1";
+inline constexpr const char* kSmdSide2 = "SMD Side 2";
+
 struct MachineSetup {
     std::string exporter_id;            // plugin id, e.g. "juki.h8h"
     std::string target_dir;
@@ -302,6 +307,9 @@ struct MachineSetup {
     int orientation = 0;                // 0/90/180/270 board rotation
     bool flipped = false;
     Side side = Side::Top;
+    // R26: Board side + Flipped follow the layer's placements (majority side; bottom = flipped). A layer is just a set
+    // of placements -- its name means nothing. Choosing Top / Bottom / Flipped by hand turns this off for the layer.
+    bool side_auto = true;
     Vec2 hard_offset;
     // Legacy CircuitCAM flags: kept so .cpf/old projects round-trip; they do NOT
     // change the exported angle or position any more (specs/ANGLES.md §5).
@@ -347,7 +355,7 @@ struct FactoryModel {
     // "<Project Name> <layer name>.<ext>"). Empty = ask on Generate. MachineSetup::target_dir is legacy.
     std::string export_dir;
     void migrate_export_dir();                  // legacy per-layer folders -> export_dir (first layer's folder wins)
-    static FactoryModel make_default();         // new projects: Top SMT + Bottom SMT export layers
+    static FactoryModel make_default();         // new projects: SMD Side 1 + SMD Side 2 (linked) export layers
     static FactoryModel make_legacy_default();  // pre-R10 default (single "SMT Placement"), used for legacy loads
 };
 

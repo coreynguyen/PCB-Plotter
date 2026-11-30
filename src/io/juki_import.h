@@ -14,7 +14,7 @@
 //   marks             -> fiducial Components (global + local pairs)
 //   mode/origin       -> MachineSetup options (transport, fixed rail, board
 //                        corner, circuit object, timestamp, comment, thickness)
-// and a model point "Top SMT" whose exporter regenerates the program.
+// and a model point (default "SMD Side 1") whose exporter regenerates the program.
 // Round-trip goal: program written by juki_writer -> import -> export gives
 // the same placement records.
 // ============================================================================
@@ -26,7 +26,7 @@
 namespace pcbp::juki {
 
 struct ImportOptions {
-    std::string point_name = "Top SMT";
+    std::string point_name = kSmdSide1;   // R26: the default SMT layer (was "Top SMT")
     bool reconstruct_packages = true;   // false: parts get no package
     double step_tol_mm = 0.0002;        // step & repeat consistency tolerance
 };

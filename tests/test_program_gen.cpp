@@ -9,9 +9,11 @@
 #include "../src/core/sides.h"
 #include "../src/core/machine_job.h"
 #include "../src/core/export_preflight.h"
+#include "../src/core/project_io.h"
 #include "../src/io/juki_writer.h"
 #include "../src/plugins/plugin.h"
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -189,8 +191,8 @@ int main() {
         for (auto& i : pre) if (i.sev == ExportIssue::Error) { ++errs; std::printf("   unexpected error: %s\n", i.msg.c_str()); }
         CHECK(errs == 0);
         bool sep = false, noted = false;
-        for (auto& i : pre) { sep |= i.msg.find("Top/bottom separation") != std::string::npos; noted |= i.msg.find("Board side is set to") != std::string::npos; }
-        CHECK(!sep && noted);
+        for (auto& i : pre) { sep |= i.msg.find("Top/bottom separation") != std::string::npos; noted |= i.msg.find("set by hand") != std::string::npos; }
+        CHECK(!sep && !noted);   // Auto follows the placements: nothing to note
         progen::LinkExport le; std::string err;
         CHECK(progen::export_link(p, 1, dir, le, err, true, {}, &reg));
         // before R26: build_side_job dropped them -> two EMPTY programs
@@ -207,6 +209,50 @@ int main() {
         CHECK(w);
         progen::Generated g;
         CHECK(progen::generate_point(q, 1, g, err, &reg) && g.job.placements.size() == 2);
+    }
+
+    // ---- R26: majority decides (auto), hand-set layers are respected, sync writes the resolved values, defaults
+    {
+        Project p = board();
+        // layer 0 gets 2 top + 1 bottom part -> majority top, not flipped; layer 1 empty -> keeps its setting
+        for (auto& c : p.comps) if (c.feature == Feature::Component) c.assigned_point = 0;
+        p.model.points[0].machine.side = Side::Bottom; p.model.points[0].machine.flipped = true;   // stale setting
+        MachineSetup r = resolved_setup(p, 0);
+        CHECK(r.side == Side::Top && !r.flipped);
+        CHECK(resolved_setup(p, 1).side == Side::Bottom && resolved_setup(p, 1).flipped);
+        CHECK(sync_auto_sides(p) == 1 && p.model.points[0].machine.side == Side::Top && !p.model.points[0].machine.flipped);
+        CHECK(sync_auto_sides(p) == 0);
+        // majority bottom -> bottom + flipped
+        for (auto& c : p.comps) if (c.feature == Feature::Component && c.side == Side::Top) c.assigned_point = 1;
+        p.comps.push_back(p.comps.back()); p.comps.back().ref = "R4"; p.comps.back().side = Side::Bottom; p.comps.back().assigned_point = 0;
+        CHECK(resolved_setup(p, 0).side == Side::Bottom && resolved_setup(p, 0).flipped);
+        // hand-set: used exactly as set, with an Info note when it disagrees with the majority
+        p.model.points[0].machine.side_auto = false;
+        p.model.points[0].machine.side = Side::Top; p.model.points[0].machine.flipped = false;
+        r = resolved_setup(p, 0);
+        CHECK(r.side == Side::Top && !r.flipped);
+        bool note = false;
+        for (auto& i : validate_for_export(p, 0)) note |= i.sev == ExportIssue::Info && i.msg.find("set by hand") != std::string::npos;
+        CHECK(note);
+        sync_auto_sides(p);
+        CHECK(p.model.points[0].machine.side == Side::Top && !p.model.points[0].machine.flipped);   // sync never touches hand-set layers
+        // persisted; older projects (no key) load as automatic
+        std::string err;
+        Project q;
+        CHECK(project_from_json(project_to_json(p), q, err) && !q.model.points[0].machine.side_auto && q.model.points[1].machine.side_auto);
+        std::string txt = project_to_json(p).dump();   // a pre-R26 file has no "side_auto" key
+        for (const char* k : {"\"side_auto\":false,", "\"side_auto\":true,", ",\"side_auto\":false", ",\"side_auto\":true"})
+            for (size_t at; (at = txt.find(k)) != std::string::npos;) txt.erase(at, std::strlen(k));
+        CHECK(txt.find("side_auto") == std::string::npos);
+        json::Value j; std::string perr;
+        CHECK(json::Value::parse(txt, j, perr));
+        Project o;
+        CHECK(project_from_json(j, o, err) && o.model.points[0].machine.side_auto);
+        // new projects: two linked SMT layers named by run order
+        Project n;
+        const int s1 = n.point_index(kSmdSide1), s2 = n.point_index(kSmdSide2);
+        CHECK(s1 >= 0 && s2 >= 0 && n.model.points[s1].link == 1 && n.model.points[s2].link == 1);
+        CHECK(n.model.points[s1].machine.side_auto && link_sides(n, 1).configured);
     }
 
     // ---- fresh_byte_errors: suffix match against reviewed Error issues only

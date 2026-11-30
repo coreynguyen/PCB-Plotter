@@ -122,7 +122,7 @@ std::vector<SideIssue> validate_sides(const Project& p, const MfgSides& mfg) {
             if (c.feature == Feature::Component && c.side == s.physical && c.assigned_point < 0 && !c.dnp) unassigned++;
         if (unassigned) warn(L + ": " + std::to_string(unassigned) + " " + side_name(s.physical) + " component(s) are not assigned to any process point.");
         // R26: s.physical follows the placements; a different Board side setting is only noted (see the layer's Information)
-        if (s.physical == Side::Bottom && !mp.machine.flipped) warn(L + ": bottom side exported without mirroring - check the profile.");
+        if (s.physical == Side::Bottom && !resolved_setup(p, pi).flipped) warn(L + ": bottom side exported without mirroring - check the profile.");
     }
     if (mfg.sides.size() == 2 && mfg.sides[0].point == mfg.sides[1].point && !mfg.sides[0].point.empty())
         warn("Both sides share process point '" + mfg.sides[0].point + "': origin / rotation / mirroring cannot differ per side. Use 'Separate profiles'.");
@@ -146,7 +146,9 @@ bool build_side_job(const Project& p, const MfgSide& s, MachineJob& out, std::st
     q.layers.clear();
     // R26 (user): every placement assigned to the layer is written. This used to drop the ones whose side differed
     // from the layer's Board side setting -- a "Top SMT" layer holding the bottom parts produced an EMPTY program.
+    q.model.points[pi].machine = resolved_setup(p, pi);   // R26: auto side / flip as exported
     q.model.points[pi].machine.side = s.physical;
+    q.model.points[pi].machine.side_auto = false;           // keep exactly this resolution inside the copy
     if (!build_machine_job(q, pi, out, err)) { err = mfg_label(s) + ": " + err; return false; }
     out.bottom_side = s.physical == Side::Bottom;
     return true;
@@ -255,7 +257,7 @@ MfgSides link_sides(const Project& p, int link) {
         const ModelPoint& mp = p.model.points[mem[k]];
         MfgSide s;
         s.seq = k + 1;
-        s.physical = effective_point_side(p, mem[k]);   // R26: the side its placements are on (Board side setting only when mixed / empty)
+        s.physical = resolved_setup(p, mem[k]).side;   // R26: majority of its placements (auto) or as set by hand
         (void)mp;
         s.point = mp.name;
         m.sides.push_back(s);
