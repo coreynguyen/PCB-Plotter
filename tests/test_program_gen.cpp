@@ -7,6 +7,8 @@
 #include "../src/core/fileio.h"
 #include "../src/core/project.h"
 #include "../src/core/sides.h"
+#include "../src/core/machine_job.h"
+#include "../src/core/export_preflight.h"
 #include "../src/io/juki_writer.h"
 #include "../src/plugins/plugin.h"
 #include <cstdio>
@@ -169,6 +171,42 @@ int main() {
         CHECK(!called && l2.all_ok);
         // unlinked id -> error, nothing written
         CHECK(!progen::export_link(p, 9, dir, l2, err, false, {}, &reg) && err.find("Link 9") != std::string::npos);
+    }
+
+    // ---- R26 (user): placements decide the side. Layers named / set the "wrong" way round still export every part:
+    //      "Top SMT" (Board side Top, flipped) holds all bottom parts, "Bottom SMT" (Board side Bottom) all top parts.
+    {
+        Project p = board();
+        p.model.points[0].link = p.model.points[1].link = 1;
+        p.model.points[0].machine.flipped = true;    // runs the bottom first (flipped)
+        p.model.points[1].machine.flipped = false;
+        for (auto& c : p.comps) if (c.feature == Feature::Component) c.assigned_point = c.side == Side::Bottom ? 0 : 1;
+        CHECK(effective_point_side(p, 0) == Side::Bottom && effective_point_side(p, 1) == Side::Top);
+        const MfgSides m = link_sides(p, 1);
+        CHECK(m.configured && m.sides[0].physical == Side::Bottom && m.sides[1].physical == Side::Top);
+        const auto pre = export_preflight_link(p, 1);
+        int errs = 0;
+        for (auto& i : pre) if (i.sev == ExportIssue::Error) { ++errs; std::printf("   unexpected error: %s\n", i.msg.c_str()); }
+        CHECK(errs == 0);
+        bool sep = false, noted = false;
+        for (auto& i : pre) { sep |= i.msg.find("Top/bottom separation") != std::string::npos; noted |= i.msg.find("Board side is set to") != std::string::npos; }
+        CHECK(!sep && noted);
+        progen::LinkExport le; std::string err;
+        CHECK(progen::export_link(p, 1, dir, le, err, true, {}, &reg));
+        // before R26: build_side_job dropped them -> two EMPTY programs
+        CHECK(le.sides.size() == 2 && le.sides[0].placements == 1 && le.sides[1].placements == 2);
+        CHECK(le.gens[0].job.bottom_side && !le.gens[1].job.bottom_side);
+        // marks follow the placements' side: the bottom run uses the bottom fiducials
+        CHECK(le.sides[0].fiducials == 2 && le.sides[1].fiducials == 3);
+        // a mixed layer: everything still written, one warning, no error
+        Project q = board();
+        q.comps[0].assigned_point = 1;   // R1 (top) into the bottom layer next to R3
+        const auto v = validate_for_export(q, 1);
+        bool w = false;
+        for (auto& i : v) { CHECK(!(i.sev == ExportIssue::Error && i.msg.find("separation") != std::string::npos)); w |= i.sev == ExportIssue::Warning && i.msg.find("Top/bottom separation") != std::string::npos; }
+        CHECK(w);
+        progen::Generated g;
+        CHECK(progen::generate_point(q, 1, g, err, &reg) && g.job.placements.size() == 2);
     }
 
     // ---- fresh_byte_errors: suffix match against reviewed Error issues only

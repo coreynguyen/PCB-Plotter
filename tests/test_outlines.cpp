@@ -170,7 +170,7 @@ int main() {
         // top / bottom separation
         p.comps[0].side = Side::Bottom;
         v = validate_for_export(p, 0);
-        CHECK(has_msg(v, "Top/bottom separation", ExportIssue::Error));
+        CHECK(has_msg(v, "Top/bottom separation", ExportIssue::Warning) && !has_errors(v));   // R26: never an error
         p.comps[0].side = Side::Top;
         // transform consistency
         p.model.points[0].machine.orientation = 45;
@@ -179,7 +179,7 @@ int main() {
         p.model.points[0].machine.side = Side::Bottom;
         for (auto& c : p.comps) c.side = Side::Bottom;
         v = validate_for_export(p, 0);
-        CHECK(has_msg(v, "bottom-side program without board flip", ExportIssue::Warning) && has_msg(v, "Transform: the model point", ExportIssue::Warning));
+        CHECK(has_msg(v, "bottom-side program without board flip", ExportIssue::Warning));   // R26: side = placements
     }
     std::printf("test_outlines: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

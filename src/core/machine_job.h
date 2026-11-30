@@ -20,6 +20,7 @@ struct Project;
 struct ModelPoint;
 struct MachineSetup;
 struct Component;
+enum class Side : uint8_t;   // project.h (R26: effective_point_side)
 
 struct JobPlacement {
     std::string ref;
@@ -209,5 +210,9 @@ std::string project_program_name(const Project& p);   // R18d: Project Name, els
 bool build_machine_job(const Project& prj, int point_index, MachineJob& out, std::string& err);
 // R24a: the other-side export layer sharing this layer's link ID (-1 = none)
 int linked_point_index(const Project& prj, int point_index);
+// R26: the physical side a layer actually places. The placements assigned to it decide: all on one side -> that
+// side, whatever the layer's Board side setting says (a "Bottom SMT" layer holding only top parts runs the top).
+// Mixed or empty layers fall back to the Board side setting. top / bottom (optional) = assigned placement counts.
+Side effective_point_side(const Project& prj, int point_index, int* top = nullptr, int* bottom = nullptr);
 
 } // namespace pcbp
