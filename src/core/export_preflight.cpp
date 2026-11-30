@@ -31,6 +31,32 @@ ExportTarget export_target(const Project& p, const ExportRequest& r) {
     return t;
 }
 
+void bom_log_issues(const Project& p, std::vector<ExportIssue>& v) {
+    const auto& L = p.bom_log;
+    if (L.findings.empty()) return;
+    const std::string src = L.job.empty() ? L.source : "M1 job " + L.job;
+    std::vector<std::string> order;
+    std::map<std::string, std::vector<const Project::BomFinding*>> by;
+    for (auto& f : L.findings) {
+        if (f.cat == "unmatched_placement" || f.cat == "dnp" || f.sev <= 0) continue;   // live checks cover these
+        if (!by.count(f.cat)) order.push_back(f.cat);
+        by[f.cat].push_back(&f);
+    }
+    for (auto& cat : order) {
+        auto& g = by[cat];
+        std::string m = "BOM import" + (src.empty() ? std::string() : " (" + src + ")") + ": " + std::to_string(g.size()) + " x " + g[0]->title;
+        std::string ex;
+        for (size_t i = 0; i < g.size() && i < 6; ++i) {
+            ex += ex.empty() ? "" : "; ";
+            ex += !g[i]->ref.empty() ? g[i]->ref : g[i]->line ? "line " + std::to_string(g[i]->line) : g[i]->text.substr(0, 40);
+        }
+        if (g.size() > 6) ex += "; ...";
+        if (!ex.empty()) m += " [" + ex + "]";
+        m += " - see BOM > Last Import Report";
+        v.push_back({ExportIssue::Warning, "", m});
+    }
+}
+
 static std::vector<ExportIssue> preflight(const Project& p, int point, int link) {
     std::vector<ExportIssue> v;
     MfgSides mfg;
@@ -62,6 +88,9 @@ static std::vector<ExportIssue> preflight(const Project& p, int point, int link)
         else v.push_back({ExportIssue::Error, "", "Link " + std::to_string(link) + " does not have exactly two export layers."});
     } else if (point >= 0) add_point(point, nullptr);
     else v.push_back({ExportIssue::Error, "", "No export layer selected."});
+    // R26: findings recorded by the last BOM import (quantity mismatches, unexpandable ranges, conflicting lines...)
+    // come back here as Warnings, one per category; never Errors, export is never blocked by them
+    bom_log_issues(p, v);
     // R12 §17: a difference from the legacy program angle is a comparison note, never an error / warning
     for (auto& i : v) if (i.msg.find("egacy") != std::string::npos && i.msg.find("angle") != std::string::npos) i.sev = ExportIssue::Info;
     std::stable_sort(v.begin(), v.end(), [](const ExportIssue& a, const ExportIssue& b) { return a.sev < b.sev; });

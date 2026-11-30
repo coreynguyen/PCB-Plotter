@@ -7,6 +7,7 @@
 // Portable (unit-tested in tests/test_bom_review.cpp).
 // ============================================================================
 #include "bom_import2.h"
+#include "../core/project.h"
 #include <set>
 #include <string>
 #include <vector>
@@ -61,5 +62,7 @@ std::string bom_review_text(const BomReview& r);
 std::string bom_review_csv(const BomReview& r);
 // One category as text (for "Copy" of a group).
 std::string bom_review_group_text(const ReviewGroup& g);
+// R26: the review as the project keeps it (Project::bom_log): every finding plus the full report text.
+Project::BomImportLog bom_import_log(const BomReview& r, const std::string& report_text, const std::string& imported_at);
 
 } // namespace pcbp::io

@@ -534,6 +534,24 @@ struct Project {
         std::vector<std::string> warnings;
     };
     std::vector<SourceRef> sources;
+    // R26: findings of the last BOM import (the wizard's review), kept with the project so they can be brought back:
+    // Checks panel (CheckCode::BomImport), export Validation (warnings, never errors), BOM > Last Import Report.
+    // Quantity mismatches etc. come from the BOM file itself and cannot be recomputed from the project later.
+    struct BomFinding {
+        std::string cat;                // io::review_cat_key ("qty_mismatch", "pn_conflict", ...)
+        std::string title;              // category title ("Quantity mismatches")
+        int sev = 1;                    // 0 info, 1 warning, 2 error (as the review graded it; export never blocks)
+        std::string ref;                // reference ("" = line-level)
+        int line = 0;                   // BOM source line (0 = none)
+        std::string text;
+    };
+    struct BomImportLog {
+        std::string source, job, imported_at;
+        int bom_lines = 0, bom_refs = 0, matched = 0;
+        std::vector<BomFinding> findings;
+        std::string report;             // the full text report shown after the import
+        bool empty() const { return source.empty() && findings.empty() && report.empty(); }
+    } bom_log;
     // --- board photo / AOI image underlays (LEAD_BRIEF §14, core/board_image.h) ---
     std::vector<BoardImage> board_images;
     // --- R16b: Gerber-assisted package acquisition wizard (core/package_resolve.h), persisted "pkg_wizard" ---

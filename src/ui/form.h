@@ -40,6 +40,9 @@ struct Field {
     std::string buf;                        // UTF-8 edit buffer
     std::function<void(Form&, float)> custom_draw;
     float custom_h = 0;
+    // R26: collapsible Heading: a click folds every field up to the next Heading / Separator.
+    bool collapsible = false, open = true;
+    std::function<std::wstring(Form&)> summary;   // dim one-liner shown next to a folded heading
 };
 
 class Form {
@@ -66,6 +69,11 @@ public:
     Form& separator(const std::wstring& page = L"");
     // custom ImGui content drawn in the flow (pictograms, previews). fn(form, available width)
     Form& custom(const std::string& key, std::function<void(Form&, float)> fn, float height_dip = 0, const std::wstring& page = L"");
+    // R26: make the last heading a fold-out section (open = initial state; summary = text shown while folded)
+    Form& collapsible(bool open, std::function<std::wstring(Form&)> summary = {}) {
+        if (!fields_.empty() && fields_.back().type == Field::Type::Heading) { fields_.back().collapsible = true; fields_.back().open = open; fields_.back().summary = std::move(summary); }
+        return *this;
+    }
     Form& readonly(bool r = true) { if (!fields_.empty()) fields_.back().readonly = r; return *this; }
     Form& wide(bool w = true) { if (!fields_.empty()) fields_.back().full_width = w; return *this; }
     Form& tip(const std::wstring& t) { if (!fields_.empty()) fields_.back().tip = t; return *this; }

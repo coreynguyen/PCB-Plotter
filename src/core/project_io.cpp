@@ -468,6 +468,23 @@ Value project_to_json(const Project& p, bool include_layers_content) {
         }
         o.set("sources", a);
     }
+    if (!p.bom_log.empty()) {   // R26
+        Value b = Value::object();
+        b.set("source", p.bom_log.source); b.set("job", p.bom_log.job); b.set("at", p.bom_log.imported_at);
+        b.set("lines", p.bom_log.bom_lines); b.set("refs", p.bom_log.bom_refs); b.set("matched", p.bom_log.matched);
+        Value f = Value::array();
+        for (auto& x : p.bom_log.findings) {
+            Value e = Value::object();
+            e.set("cat", x.cat); e.set("title", x.title); e.set("sev", x.sev);
+            if (!x.ref.empty()) e.set("ref", x.ref);
+            if (x.line) e.set("line", x.line);
+            e.set("text", x.text);
+            f.push(e);
+        }
+        b.set("findings", f);
+        b.set("report", p.bom_log.report);
+        o.set("bom_log", b);
+    }
     if (!p.board_images.empty()) {
         Value a = Value::array();
         for (auto& bi : p.board_images) {
@@ -606,6 +623,14 @@ bool project_from_json(const Value& o, Project& p, std::string& err) {
         }
         p.mfg.last_validation = m["last_validation"].str();
         migrate_sides_to_links(p);   // R18d: production-sides config -> export-layer links (defined above)
+    }
+    if (o.has("bom_log")) {   // R26
+        const Value& b = o["bom_log"];
+        p.bom_log.source = b["source"].str(); p.bom_log.job = b["job"].str(); p.bom_log.imported_at = b["at"].str();
+        p.bom_log.bom_lines = b["lines"].i(); p.bom_log.bom_refs = b["refs"].i(); p.bom_log.matched = b["matched"].i();
+        for (auto& e : b["findings"].items())
+            p.bom_log.findings.push_back({e["cat"].str(), e["title"].str(), e["sev"].i(1), e["ref"].str(), e["line"].i(), e["text"].str()});
+        p.bom_log.report = b["report"].str();
     }
     for (auto& e : o["sources"].items()) {
         Project::SourceRef sr;

@@ -132,6 +132,7 @@ bool is_dropped_table(const std::wstring& path);   // R16c: BOM / centroid table
 // R16c (REVIEW_V15 §9): Board > Align / Transform > Transform...: translate / rotate / scale / mirror, live preview, one undo step.
 bool dlg_transform(HWND owner, Doc& d);
 bool dlg_import_bom_m1(HWND owner, Doc& d);   // R14d: BOM > Import from M1 by Job ID (gui/m1_import.cpp)
+void dlg_bom_last_report(HWND owner, Doc& d);   // R26: BOM > Last Import Report (gui/gdialogs.cpp)
 bool dlg_import_gerber(HWND owner, Doc& d);
 bool dlg_find_ref(HWND owner, Doc& d);
 bool dlg_apply_offset_file(HWND owner, Doc& d);

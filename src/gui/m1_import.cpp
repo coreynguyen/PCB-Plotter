@@ -48,7 +48,15 @@ bool dlg_import_bom_m1(HWND owner, Doc& d) {
         .subtitle(L"Reads the job's material list (read-only) and opens the BOM wizard with the M1 BOM profile.");
     f.text("job", L"Job ID", job).tip(L"For example 123456-01-01");
     f.separator();
-    f.heading(L"Connection");
+    // R26: once the connection is set up it folds to one line (server / database / sign-in); it opens again when
+    // something is missing or the last fetch failed
+    static bool s_conn_failed = false;
+    const bool conn_ready = !s.m1_server.empty() && !s.m1_database.empty() &&
+                            (s.m1_auth == 0 || (!s.m1_user.empty() && st->pass[0] != 0));
+    f.heading(L"Connection").collapsible(!conn_ready || s_conn_failed, [](Form& ff) {
+        std::wstring who = ff.index("auth") == 0 ? L"Windows sign-in" : ff.str("user");
+        return ff.str("server") + L"  /  " + ff.str("db") + L"  \x00B7  " + who;
+    });
     f.text("server", L"Server", s.m1_server).tip(L"SQL Server name, e.g. HOST\\INSTANCE or HOST,PORT");
     f.text("db", L"Database", s.m1_database);
     f.combo("auth", L"Sign-in", auths, auths[s.m1_auth == 0 ? 0 : 1]);
@@ -102,6 +110,7 @@ bool dlg_import_bom_m1(HWND owner, Doc& d) {
         SetCursor(old);
         SecureZeroMemory(pw.data(), pw.size() * sizeof(wchar_t));
         SecureZeroMemory(c.password.data(), c.password.size() * sizeof(wchar_t));
+        s_conn_failed = !r.ok;
         if (!r.ok) { warning(owner, L"Import from M1", L"Job " + W(jobid) + L": " + W(r.error)); return false; }
         tsv = io::m1_rows_to_tsv(r.headers, r.rows);
         gui::toast((std::to_string(r.rows.size()) + " BOM rows fetched from M1 for job " + jobid).c_str(), gui::ToastKind::Info, 3.f);

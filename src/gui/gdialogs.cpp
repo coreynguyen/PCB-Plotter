@@ -2757,6 +2757,11 @@ bool BomFlow::do_import() {
     // R14d: one flow, no surprise popup: land on the project BOM table; the full report is one click away
     std::wstring rtxt = t.str();
     std::string rv = io::bom_review_text(review_ui.review);
+    {   // R26: keep the findings with the project (Checks, export Validation, BOM > Last Import Report)
+        char tb[32]; std::time_t now = std::time(nullptr); std::strftime(tb, sizeof tb, "%Y-%m-%d %H:%M", std::localtime(&now));
+        d.prj.bom_log = io::bom_import_log(review_ui.review, rv + "\n\n" + U(rtxt), tb);
+        if (d.prj.bom_log.source.empty()) d.prj.bom_log.source = fname;
+    }
     if (DocPtr dp = docptr_of(d)) gui::activate_view(dp, gui::ViewKind::Bom);
     gui::toast(std::to_string(rep.linked) + " components linked to the BOM. Showing the project BOM" + (bad ? " (review findings: see report)" : ""),
                bad ? gui::ToastKind::Warning : gui::ToastKind::Success, 8.f, "Report", [rtxt, rv]() {
@@ -3131,6 +3136,74 @@ bool dlg_transform(HWND owner, Doc& d) {
         show_text(owner, L"Transform", t);
     }
     return true;
+}
+
+// R26: BOM > Last Import Report... — the findings the BOM wizard showed at import, kept in Project::bom_log.
+// Also replayed in Checks (CheckCode::BomImport) and export Validation (warnings). Clear drops them (undoable).
+void dlg_bom_last_report(HWND owner, Doc& d) {
+    for (;;) {
+        const auto& L = d.prj.bom_log;
+        if (L.empty()) {
+            ui::message(owner, L"BOM Import Report", L"No BOM import has been recorded in this project yet.\n\n"
+                            L"Import a BOM (BOM > Import BOM or Import from M1 by Job ID); its review findings are kept with the project.");
+            return;
+        }
+        int nerr = 0, nwarn = 0, ninfo = 0;
+        for (auto& f : L.findings) (f.sev >= 2 ? nerr : f.sev == 1 ? nwarn : ninfo)++;
+        std::wstring head = W(L.job.empty() ? L.source : "M1 job " + L.job + (L.source.empty() ? "" : "  (" + L.source + ")"));
+        head += L"\nImported " + W(L.imported_at) + L"  \x2014  " + std::to_wstring(L.bom_lines) + L" BOM lines, " +
+                std::to_wstring(L.bom_refs) + L" references, " + std::to_wstring(L.matched) + L" matched on the board";
+        head += L"\nFindings: " + std::to_wstring(nerr) + L" errors, " + std::to_wstring(nwarn) + L" warnings, " + std::to_wstring(ninfo) + L" info"
+                L"  (also listed in Checks and in export Validation; they never block export)";
+        std::string body = L.report;
+        if (body.empty())
+            for (auto& f : L.findings)
+                body += "[" + f.title + "] " + (f.ref.empty() ? "" : f.ref + ": ") + (f.line ? "line " + std::to_string(f.line) + ": " : "") + f.text + "\n";
+        int act = 0;
+        ui::Form f(L"BOM Import Report", 860);
+        f.icon((int)ui::Icon::Report).header(L"Last BOM Import Report");
+        f.label(head);
+        f.multiline("t", L"", W(body), 24).readonly();
+        f.no_cancel().ok_text(L"Close");
+        f.extra_button(L"Copy", [](ui::Form& ff) { ImGui::SetClipboardText(ff.u8("t").c_str()); return false; });
+        f.extra_button(L"Save\x2026", [&](ui::Form&) { act = 1; return true; });
+        f.extra_button(L"Clear", [&](ui::Form&) { act = 2; return true; });
+        f.run(owner);
+        if (act == 1) {   // native dialog after the form has closed (never inside a frame)
+            std::wstring p = settings().dir_bom;
+            std::wstring base = W(L.job.empty() ? std::string("BOM import report") : "BOM import report " + L.job);
+            for (auto& ch : base) if (ch == L'/' || ch == L'\\' || ch == L':') ch = L'_';
+            p = (p.empty() ? L"" : p + L"\\") + base + L".txt";
+            if (ui::save_file_dialog(owner, L"Save BOM Import Report", {{L"Text report (*.txt)", L"*.txt"}, {L"CSV (*.csv)", L"*.csv"}}, L"txt", p)) {
+                const bool csv = p.size() > 4 && _wcsicmp(p.c_str() + p.size() - 4, L".csv") == 0;
+                std::string out;
+                if (csv) {
+                    auto q = [](const std::string& x) { std::string r = "\""; for (char c : x) { if (c == '"') r += '"'; r += c; } return r + "\""; };
+                    out = "category,severity,reference,line,text\r\n";
+                    for (auto& x : L.findings)
+                        out += q(x.cat) + "," + (x.sev >= 2 ? "error" : x.sev == 1 ? "warning" : "info") + "," + q(x.ref) + "," +
+                               (x.line ? std::to_string(x.line) : std::string()) + "," + q(x.text) + "\r\n";
+                } else {
+                    std::string t = U(head) + "\n\n" + body;
+                    for (char c : t) { if (c == '\n') out += '\r'; out += c; }
+                }
+                std::string err;
+                if (write_file(U(p), out.data(), out.size(), err)) gui::toast("Report saved: " + U(p), gui::ToastKind::Success);
+                else gui::toast("Could not save the report: " + err, gui::ToastKind::Error, 5.f);
+            }
+            continue;   // back to the report
+        }
+        if (act == 2) {
+            if (ui::message(owner, L"Clear BOM Import Report",
+                                L"Remove the recorded BOM import findings from this project?\n\nThey disappear from Checks and export Validation. "
+                                L"The imported part numbers are not touched. (Undo restores the report.)", true)) {
+                d.checkpoint("Clear BOM import report");
+                d.prj.bom_log = {};
+                d.changed(CH_ALL);
+            } else continue;
+        }
+        return;
+    }
 }
 
 } // namespace pcbp::app

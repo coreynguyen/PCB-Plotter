@@ -166,4 +166,18 @@ std::string bom_review_csv(const BomReview& r) {
     return o;
 }
 
+// R26: the review as the project keeps it
+Project::BomImportLog bom_import_log(const BomReview& r, const std::string& report_text, const std::string& imported_at) {
+    Project::BomImportLog L;
+    L.source = r.source; L.job = r.job; L.imported_at = imported_at.empty() ? r.date : imported_at;
+    L.bom_lines = r.bom_lines; L.bom_refs = r.bom_refs; L.matched = r.matched;
+    for (auto& g : r.groups) {
+        const IssueSev s = review_cat_sev(g.cat);
+        const int sev = s == IssueSev::Error ? 2 : s == IssueSev::Warning ? 1 : 0;
+        for (auto& it : g.items) L.findings.push_back({review_cat_key(g.cat), review_cat_title(g.cat), sev, it.ref, it.line, it.text});
+    }
+    L.report = report_text;
+    return L;
+}
+
 } // namespace pcbp::io

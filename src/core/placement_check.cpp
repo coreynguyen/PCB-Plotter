@@ -43,6 +43,7 @@ const char* check_code_name(CheckCode c) {
     case CheckCode::BomPackageDisagree: return "bom_package_disagree";
     case CheckCode::OrphanNotInBom: return "orphan_not_in_bom";
     case CheckCode::DnpInBom: return "dnp_in_bom";
+    case CheckCode::BomImport: return "bom_import";
     }
     return "?";
 }
@@ -53,6 +54,7 @@ const char* check_code_badge(CheckCode c) {
     case CheckCode::PartPackageMismatch: return "PKG~";
     case CheckCode::OrphanNotInBom: return "ORPH";
     case CheckCode::DnpInBom: return "DNP";
+    case CheckCode::BomImport: return "BOM";
     case CheckCode::MissingPartNumber: return "UNAS";
     default: return check_code_name(c);
     }
@@ -312,6 +314,26 @@ std::vector<PlacementIssue> check_placements(const Project& prj, const Placement
                 }
             if (dev <= o.collinear_tol)
                 add(Severity::Warning, CheckCode::CollinearFiducials, std::string(sn) + " side: fiducials are collinear", f);
+        }
+    }
+    // ---- R26: findings recorded by the last BOM import. They come from the BOM file (quantity column, ranges,
+    // conflicting lines) and cannot be re-derived from the project, so they are replayed from Project::bom_log.
+    // Never Error: a recorded finding is a reminder to review, not a gate. Categories the live checks above
+    // already cover (board placements not in the BOM -> OrphanNotInBom, DNP) are not repeated.
+    if (!prj.bom_log.findings.empty()) {
+        const std::string src = prj.bom_log.job.empty() ? prj.bom_log.source : "M1 job " + prj.bom_log.job;
+        for (auto& f : prj.bom_log.findings) {
+            if (f.cat == "unmatched_placement" || f.cat == "dnp" || f.sev <= 0) continue;
+            std::vector<int> ix;
+            if (!f.ref.empty())
+                for (int i = 0; i < n; ++i)
+                    if (C[i].feature == Feature::Component && ieq(C[i].ref, f.ref)) { ix.push_back(i); break; }
+            std::string m = "BOM import";
+            if (!src.empty()) m += " (" + src + ")";
+            m += ": ";
+            if (f.line) m += "line " + std::to_string(f.line) + ": ";
+            m += f.text.empty() ? f.title : f.text;
+            add(Severity::Warning, CheckCode::BomImport, std::move(m), std::move(ix));
         }
     }
     std::stable_sort(out.begin(), out.end(), [](const PlacementIssue& a, const PlacementIssue& b) { return a.severity > b.severity; });
