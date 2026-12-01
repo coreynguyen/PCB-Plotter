@@ -24,7 +24,7 @@ public:
         inf_.import_mode = ImportMode::Project;
         inf_.category = "Machine";
         inf_.builtin = true;
-        OptionDef p; p.key = "point"; p.label = "Model point name"; p.def = "Top SMT";
+        OptionDef p; p.key = "point"; p.label = "Model point name"; p.def = kSmdSide1;
         OptionDef k; k.key = "packages"; k.label = "Reconstruct packages from component records";
         k.type = OptionDef::Type::Bool; k.def = "1";
         inf_.options = {p, k};
@@ -39,8 +39,8 @@ public:
         std::vector<uint8_t> data;
         if (!read_file(path, data, err)) return false;
         juki::ImportOptions io;
-        io.point_name = opt(o, "point", "Top SMT");
-        if (io.point_name.empty()) io.point_name = "Top SMT";
+        io.point_name = opt(o, "point", kSmdSide1);
+        if (io.point_name.empty()) io.point_name = kSmdSide1;
         io.reconstruct_packages = opt_bool(o, "packages", true);
         juki::ImportResult r;
         if (!juki::import_juki(data, prj, io, r, err)) return false;

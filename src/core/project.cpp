@@ -140,12 +140,14 @@ void FactoryModel::migrate_export_dir() {
     for (auto& m : points) m.machine.target_dir.clear();
 }
 FactoryModel FactoryModel::make_default() {
-    // R10 (REVIEW_V9 export layers): ordinary SMT projects start with Top SMT + Bottom SMT.
+    // R10 (REVIEW_V9 export layers): ordinary SMT projects start with two SMT layers.
+    // R26 (user): layers are sets of placements, not sides: "SMD Side 1" / "SMD Side 2" (run order), linked as one
+    // two-sided job. Which physical side each runs (and Flip) follows its placements (MachineSetup::side_auto).
     FactoryModel m = make_legacy_default();
     ModelPoint top = m.points[0];
-    top.name = "Top SMT"; top.side = top.machine.side = Side::Top; top.machine.flipped = false;
+    top.name = kSmdSide1; top.side = top.machine.side = Side::Top; top.machine.flipped = false; top.link = 1;
     ModelPoint bot = top;
-    bot.name = "Bottom SMT"; bot.color = 0xFF0CA678; bot.side = bot.machine.side = Side::Bottom; bot.machine.flipped = true;
+    bot.name = kSmdSide2; bot.color = 0xFF0CA678; bot.side = bot.machine.side = Side::Bottom; bot.machine.flipped = true; bot.link = 1;
     m.points[0] = top;
     m.points.insert(m.points.begin() + 1, bot);
     // R12 §16: new projects get the layers this SMT workflow uses: Top SMT, Bottom SMT, Hand Load, Through-Hole.
@@ -153,7 +155,7 @@ FactoryModel FactoryModel::make_default() {
     // ("SMT/T-Hole (1 Side)"; process points of its factory modeler - not an IPC classification) and stay in
     // make_legacy_default() for legacy projects / .cpf imports.
     std::vector<ModelPoint> keep;
-    for (auto& p : m.points) if (p.name == "Top SMT" || p.name == "Bottom SMT" || p.name == "Hand Load") keep.push_back(p);
+    for (auto& p : m.points) if (p.name == kSmdSide1 || p.name == kSmdSide2 || p.name == "Hand Load") keep.push_back(p);
     for (auto& p : m.points) if (p.name == "Hand Load") {
         ModelPoint th = p;
         th.name = "Through-Hole"; th.process_type = "TH"; th.color = 0xFF7048E8;

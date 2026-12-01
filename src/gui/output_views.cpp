@@ -2313,18 +2313,32 @@ void MachineView::draw_form(float width) {
                 const int nf = segmented("fidmode", {"Board", "Circuit"}, fi, S(76));
                 if (nf != fi) apply("Fiducial marks", [nf](MachineSetup& s) { s.options["juki.fid_mode"] = nf ? "circuit" : "board"; });
             }
-            row("Board side", "Which side is placed; selects that side's fiducials");
+            row("Board side", "Which physical side this layer places; selects that side's fiducials.\n"
+                              "Auto (default): the side most of this layer's placements are on; bottom = Flipped.\n"
+                              "A layer is just a set of placements: its name does not matter.");
             {
-                int si = ms.side == Side::Bottom ? 1 : 0;
-                int ns = segmented("side", {"Top", "Bottom"}, si, S(76));
-                if (ns != si) apply("Board side", [ns](MachineSetup& s) { s.side = ns ? Side::Bottom : Side::Top; s.flipped = ns != 0; });
+                // R26: Auto | Top | Bottom. Picking Top / Bottom or the Flipped switch sets the layer by hand.
+                int ntop = 0, nbot = 0;
+                effective_point_side(d.prj, pi, &ntop, &nbot);
+                const int si = ms.side_auto ? 0 : ms.side == Side::Bottom ? 2 : 1;
+                const int ns = segmented("side", {"Auto", "Top", "Bottom"}, si, S(64));
+                if (ns != si) {
+                    if (ns == 0) apply("Board side: Auto", [](MachineSetup& s) { s.side_auto = true; });
+                    else apply("Board side", [ns](MachineSetup& s) { s.side_auto = false; s.side = ns == 2 ? Side::Bottom : Side::Top; s.flipped = ns == 2; });
+                    sync_auto_sides(d.prj);
+                }
                 ImGui::SameLine(0, S(16));
                 bool fl = ms.flipped;
-                if (toggle("Flipped", &fl, kHelpFlip)) apply("Flip board", [fl](MachineSetup& s) { s.flipped = fl; });
-                if ((ms.side == Side::Bottom) != ms.flipped) {
-                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + lw);
+                if (toggle("Flipped", &fl, kHelpFlip)) apply("Flip board", [fl](MachineSetup& s) { s.flipped = fl; s.side_auto = false; });
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + lw);
+                if (ms.side_auto)
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.text_dim), "%s", (ntop + nbot == 0 ? std::string("Auto: no placements yet (") + side_name(ms.side) + ")"
+                        : std::string("Auto: ") + side_name(ms.side) + (ms.flipped ? ", flipped" : "") + "  \xC2\xB7  " + std::to_string(nbot) + " bottom / " +
+                          std::to_string(ntop) + " top placement(s)" + (ntop && nbot ? " (mixed)" : "")).c_str());
+                else if ((ms.side == Side::Bottom) != ms.flipped)
                     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.warn), ms.flipped ? "Flipped on a top-side program" : "Bottom side is usually flipped");
-                }
+                else if (ms.side == Side::Bottom ? nbot < ntop : ntop < nbot)
+                    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.warn), "Set by hand; most placements are %s-side (Auto follows them)", ntop > nbot ? "top" : "bottom");
             }
             {   // R21 (AUDIT_V20 P0/P1): the marks the program carries -- the writer's own selection (side, mode, Fiducial 1/2/3)
                 row("Marks written", "Board / circuit fiducial marks written to the program, after the machine format's selection:\n"
@@ -2584,6 +2598,8 @@ void MachineView::draw_readiness(float width) {
 void MachineView::draw_layer_list(float width) {
     const GTheme& t = th();
     Doc& d = *doc;
+    // R26: automatic layers show the side / flip their placements give (the exporter resolves the same way)
+    if (sync_auto_sides(d.prj)) d.changed(ui::CH_MODEL);
     auto& pts = d.prj.model.points;
     const int cur = point();
     std::vector<int> counts(pts.size(), 0);

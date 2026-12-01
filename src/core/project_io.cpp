@@ -296,7 +296,7 @@ static Value point_to_json(const ModelPoint& m) {
         const MachineSetup& s = m.machine;
         Value ms = Value::object();
         ms.set("exporter", s.exporter_id); ms.set("dir", s.target_dir); ms.set("file", s.target_file);
-        ms.set("orientation", s.orientation); ms.set("flipped", s.flipped); ms.set("side", (int)s.side);
+        ms.set("orientation", s.orientation); ms.set("flipped", s.flipped); ms.set("side", (int)s.side); ms.set("side_auto", s.side_auto);
         ms.set("offset", v2(s.hard_offset)); ms.set("force_angles", s.force_angle_calc);
         ms.set("single_board", s.single_board); if (s.mirror_angle_when_flipped) ms.set("mirror_angle", true); ms.set("cad_coords", s.use_cad_coords); if (s.place_at_origin) ms.set("place_origin", true);
         if (s.has_origin) ms.set("origin", v2(s.origin));
@@ -322,6 +322,7 @@ static ModelPoint point_from_json(const Value& o) {
         MachineSetup& s = m.machine;
         s.exporter_id = ms["exporter"].str(); s.target_dir = ms["dir"].str(); s.target_file = ms["file"].str();
         s.orientation = ms["orientation"].i(); s.flipped = ms["flipped"].b(); s.side = (Side)ms["side"].i();
+        s.side_auto = ms["side_auto"].b(true);   // R26: absent (older projects) = automatic
         s.hard_offset = v2(ms["offset"]); s.force_angle_calc = ms["force_angles"].b(true);
         s.single_board = ms["single_board"].b(); s.mirror_angle_when_flipped = ms["mirror_angle"].b(); s.use_cad_coords = ms["cad_coords"].b(); s.place_at_origin = ms["place_origin"].b();
         if (ms.has("origin")) { s.has_origin = true; s.origin = v2(ms["origin"]); }

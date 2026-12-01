@@ -195,7 +195,9 @@ int main() {
             CHECK(ref.size() == validate_for_export(p, pt).size());
         }
         auto r0 = export_preflight(p, ExportRequest{ExportEntry::GenerateCommand, 0});
-        CHECK(has_msg(r0, "Duplicate reference", ExportIssue::Error) && has_msg(r0, "Top/bottom separation", ExportIssue::Error));
+        // R26 (user): mixing sides in one program is the user's call -> a warning, never an error
+        CHECK(has_msg(r0, "Duplicate reference", ExportIssue::Error) && has_msg(r0, "Top/bottom separation", ExportIssue::Warning));
+        CHECK(!has_msg(r0, "Top/bottom separation", ExportIssue::Error));
         auto r1 = export_preflight(p, ExportRequest{ExportEntry::GenerateCommand, 1});
         CHECK(has_msg(r1, "No fiducial marks on the bottom side", ExportIssue::Warning));   // R24a: warning, unlinked
         auto r2 = export_preflight(p, ExportRequest{ExportEntry::PluginExport, 2});   // non-JUKI exporter: core rules apply

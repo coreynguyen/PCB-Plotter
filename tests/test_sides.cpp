@@ -22,6 +22,7 @@ static Project make() {
     add("C1", 1, Side::Top, "CAP-100N"); add("C2", 2, Side::Top, "CAP-100N");     // same P/N repeats: legal
     add("C3", 3, Side::Bottom, "CAP-100N"); add("R1", 4, Side::Bottom, "RES-1K");
     Component f; f.ref = "FID1"; f.feature = Feature::Fiducial; f.pos = {0, 0}; p.add_component(f);
+    for (auto& m : p.model.points) m.link = 0;   // legacy (pre-R18d sides) project: no linked layers yet (R26 defaults are linked)
     return p;
 }
 
@@ -35,7 +36,7 @@ int main() {
     CHECK(p.mfg.configured && p.mfg.sides.size() == 2);
     CHECK(p.mfg.sides[0].physical == Side::Bottom && p.mfg.sides[0].seq == 1);
     CHECK(p.mfg.sides[1].physical == Side::Top);
-    CHECK(p.model.points.back().name == "Top SMT (Side 2)");
+    CHECK(p.model.points.back().name == std::string(kSmdSide1) + " (Side 2)");
     CHECK(side_file_base(p, p.mfg.sides[0]) == "10001 [Side 1]");
     {   // R18d: Project Name, then Board ID, then the legacy Assembly No.
         Project q = p; q.info.pcb_id = "PWB-7"; CHECK(job_base_name(q) == "PWB-7");
@@ -72,12 +73,12 @@ int main() {
     CHECK(load_project(path, q, err));
     // R18d migration: the sides block is gone; Side 1's layer (the clone, below) moves above Side 2's, both get link 1
     CHECK(!q.mfg.configured && q.mfg.sides.empty());
-    CHECK(q.model.points[0].name == "Top SMT (Side 2)" && q.model.points[0].link == 1);
+    CHECK(q.model.points[0].name == std::string(kSmdSide1) + " (Side 2)" && q.model.points[0].link == 1);
     CHECK(q.model.points[1].name == p.model.points[0].name && q.model.points[1].link == 1);
     CHECK(q.model.points.size() == p.model.points.size());
     {
         MfgSides m = link_sides(q, 1);
-        CHECK(m.configured && m.sides.size() == 2 && m.sides[0].physical == Side::Top && m.sides[0].point == "Top SMT (Side 2)");
+        CHECK(m.configured && m.sides.size() == 2 && m.sides[0].physical == Side::Top && m.sides[0].point == std::string(kSmdSide1) + " (Side 2)");
         CHECK(m.sides[1].physical == Side::Bottom && m.sides[1].seq == 2);
         int ca = 0, cb = 0;   // component assignments followed the move
         for (auto& c : q.comps) if (c.feature == Feature::Component) (c.side == Side::Top ? ca : cb) += c.assigned_point == (c.side == Side::Top ? 0 : 1);
