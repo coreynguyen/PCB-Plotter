@@ -1,0 +1,62 @@
+// ============================================================================
+// test_dnp_assign.cpp — R27
+//  * BOM DNP placements stay on their export layer and are written as part "DNP" (not skipped / left out);
+//    a machine-program skip (DNP that keeps its part number) keeps its part and the skip flag.
+//  * Project::assign_by_side: CAD import puts Top on the first placement layer, Bottom on the second.
+// Synthetic data only.
+// ============================================================================
+#include "../src/core/machine_job.h"
+#include "../src/core/project.h"
+#include <cstdio>
+
+using namespace pcbp;
+static int g_fail = 0, g_pass = 0;
+#define CHECK(c) do { if (c) ++g_pass; else { ++g_fail; std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static Project make() {
+    Project p;
+    Package r; r.name = "0603"; r.pads = {Pad{{-0.75, 0}, 0.8, 0.9}, Pad{{0.75, 0}, 0.8, 0.9}};
+    p.packages["0603"] = r;
+    PartNumber a; a.number = "CAP-100N"; a.description = "100nF"; p.parts[a.number] = a;
+    auto add = [&](const char* ref, double x, Side s, const char* pn, bool dnp) {
+        Component c; c.ref = ref; c.pos = {x, 5}; c.package = "0603"; c.number = pn; c.side = s; c.dnp = dnp;
+        if (dnp && !*pn) c.bom_state = BomState::Dnp;
+        p.add_component(c);
+    };
+    add("C1", 1, Side::Top, "CAP-100N", false);
+    add("C2", 2, Side::Top, "", true);              // BOM DNP: number cleared
+    add("C3", 3, Side::Top, "CAP-100N", true);      // machine skip flag (program import)
+    add("C4", 4, Side::Bottom, "CAP-100N", false);
+    add("C5", 5, Side::Bottom, "", true);
+    Component f; f.ref = "FID1"; f.feature = Feature::Fiducial; f.pos = {0, 0}; p.add_component(f);
+    return p;
+}
+
+int main() {
+    Project p = make();
+    int place = 0;
+    for (auto& m : p.model.points) place += m.kind == PointKind::Placement;
+    CHECK(place >= 2);
+    CHECK(p.assign_by_side() == 5);
+    int first = -1, second = -1;
+    for (size_t i = 0; i < p.model.points.size(); ++i)
+        if (p.model.points[i].kind == PointKind::Placement) { if (first < 0) first = (int)i; else if (second < 0) second = (int)i; }
+    CHECK(p.find_ref("C1")->assigned_point == first && p.find_ref("C2")->assigned_point == first);
+    CHECK(p.find_ref("C4")->assigned_point == second && p.find_ref("C5")->assigned_point == second);
+    CHECK(p.find_ref("FID1")->assigned_point < 0);
+    CHECK(p.assign_by_side() == 0);                 // already assigned: untouched
+
+    MachineJob j; std::string err;
+    CHECK(build_machine_job(p, first, j, err));
+    const JobPlacement *c2 = nullptr, *c3 = nullptr;
+    for (auto& x : j.placements) { if (x.ref == "C2") c2 = &x; if (x.ref == "C3") c3 = &x; }
+    CHECK(c2 && c2->part == "DNP" && !c2->skip);    // in the program, as the placeholder part
+    CHECK(c3 && c3->part == "CAP-100N" && c3->skip);
+    bool dnp_part = false;
+    for (auto& jp : j.parts) dnp_part |= jp.part == "DNP";
+    CHECK(dnp_part);
+    CHECK(j.placements.size() == 3);
+
+    std::printf("test_dnp_assign: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

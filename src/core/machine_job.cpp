@@ -293,9 +293,12 @@ bool build_machine_job(const Project& prj, int point_index, MachineJob& job, std
             p.ref = c.ref;
             // a reference without a part number stays blank: the package name is not a component ("???" from the
             // BOM is a real part number and is kept as such)
-            p.part = c.number;
+            // R27: a BOM DNP (no part number) is written as the placeholder part "DNP", not skipped / left out.
+            // A machine-program skip flag (DNP with its part number, JUKI import) keeps its part and the flag.
+            const bool bom_dnp = c.dnp && c.number.empty();
+            p.part = bom_dnp ? std::string(kDnpPart) : c.number;
             p.package = pk ? pk->name : c.package;
-            p.description = pn ? pn->description : std::string();
+            p.description = bom_dnp ? std::string("Do not populate") : pn ? pn->description : std::string();
             // One coordinate set and one rotation: use_cad_coords / force_angle_calc and any
             // legacy machine angle are kept only so legacy projects round-trip (ANGLES.md §5).
             const Vec2 q = xf_point(prj.image_xform(im).apply(place_point(prj, c, pk, ms)), ms, origin);   // R25: centre of the lands, not the footprint origin
@@ -303,7 +306,7 @@ bool build_machine_job(const Project& prj, int point_index, MachineJob& job, std
             p.rot = export_angle(prj, c, im, ms);
             p.pre_rot = c.pre_rotation;
             p.circuit = ms.single_board ? 1 : im + 1;
-            p.skip = c.dnp || prj.images[im].x_out;
+            p.skip = (c.dnp && !bom_dnp) || prj.images[im].x_out;
             p.polarized = pn ? pn->polarized : (pk ? pk->polarized : false);
             p.smt = pk ? pk->smt : true;
             p.leads = pk ? pk->leads : 0;
@@ -550,7 +553,7 @@ std::vector<ExportIssue> validate_for_export(const Project& prj, int pi) {
         switch (comp_state(c)) {   // BOM reconciliation (P1-04)
             case CompState::Unassigned: E(ExportIssue::Warning, c.ref, "No part number (BOM unresolved): written with the package name '" + c.package + "' as part."); break;
             case CompState::Orphan: E(ExportIssue::Warning, c.ref, "Not in the BOM but placed."); break;
-            case CompState::Dnp: E(ExportIssue::Info, c.ref, "DNP: written as skipped."); break;
+            case CompState::Dnp: E(ExportIssue::Info, c.ref, c.number.empty() ? "DNP: written as part \"DNP\"." : "DNP: written with the skip flag."); break;
             default: break;
         }
         if (!c.bom_package.empty() && !c.package.empty() && c.bom_package != c.package) {   // R18d: grouped below

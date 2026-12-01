@@ -520,6 +520,22 @@ int Project::auto_assign() {
     return n;
 }
 
+int Project::assign_by_side() {
+    std::vector<int> pts;
+    for (size_t i = 0; i < model.points.size(); ++i)
+        if (model.points[i].kind == PointKind::Placement) pts.push_back((int)i);
+    if (pts.empty()) return 0;
+    const int top = pts[0], bottom = pts.size() > 1 ? pts[1] : pts[0];
+    int n = 0;
+    for (auto& c : comps) {
+        if (c.feature != Feature::Component || c.assigned_point >= 0) continue;
+        c.assigned_point = c.side == Side::Bottom ? bottom : top;
+        ++n;
+    }
+    if (n) dirty = true;
+    return n;
+}
+
 void Project::make_all_like_root() {
     // Single-image model: all components are stored once (root image) and
     // replicated by the panel transform, so assignments are inherently shared.

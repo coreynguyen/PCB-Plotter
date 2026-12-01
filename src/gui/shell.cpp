@@ -572,6 +572,12 @@ bool run_importer(HWND owner, const DocPtr& d, Importer* im, const std::wstring&
             target->prj = std::move(prj);
             target->prj.path = ui::U(path);
             record_source(target->prj, im, path, o, rep);
+            if (im->info().category == "CAD") {   // R27: Top -> first placement layer, Bottom -> second
+                if (int n = target->prj.assign_by_side()) {
+                    sync_auto_sides(target->prj);
+                    toast(std::to_string(n) + " placements assigned to layers by side (Top -> first, Bottom -> second placement layer)", ToastKind::Info, 4.f);
+                }
+            }
             target->parse_all_layers();
             ensure_board_frame(*target, true);
             target->changed(ui::CH_ALL);
@@ -592,6 +598,9 @@ bool run_importer(HWND owner, const DocPtr& d, Importer* im, const std::wstring&
         if (ok && d->prj.layers.size() != layers_before) { d->parse_all_layers(); activate_view(d, ViewKind::Gerber); }
         if (ok && d->prj.info.original_filename.empty()) d->prj.info.original_filename = ui::U(path);
         if (ok) record_source(d->prj, im, path, o, rep);
+        if (ok && im->info().category == "CAD") {   // R27: CAD placements land on their side's layer
+            if (d->prj.assign_by_side()) sync_auto_sides(d->prj);
+        }
         if (ok && fresh_model && !d->prj.comps.empty()) prune_import_export_layers(d->prj);   // R11 P1-03: only Top/Bottom SMT as needed
         if (ok) { ensure_board_frame(*d, true); d->changed(ui::CH_ALL); gui::zoom_extents_doc(d); }
     }

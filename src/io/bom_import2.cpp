@@ -653,7 +653,7 @@ bool bom_apply(const BomPreview& p, Project& prj, const BomOptions2& opt, BomRep
             c->dnp = true;
             c->number.clear();
             c->pn_src = DataSrc::Bom;
-            if (c->assigned_point >= 0) c->assigned_point = -1;
+            // R27: a DNP keeps its export layer: it is written as part "DNP" (placeholder), not left out
             continue;
         }
         c->bom_state = BomState::Listed;

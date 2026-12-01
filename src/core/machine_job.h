@@ -15,6 +15,9 @@
 #include <vector>
 
 namespace pcbp {
+// R27: placeholder part written for BOM DNP placements (they stay in the program)
+inline constexpr const char* kDnpPart = "DNP";
+
 
 struct Project;
 struct ModelPoint;

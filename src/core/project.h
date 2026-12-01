@@ -504,6 +504,9 @@ struct Project {
     void link_bom();                    // copy Number.package into comps lacking a package
     int point_index(const std::string& name) const;
     int auto_assign();                  // apply model-point filters; returns count assigned
+    // R27: CAD import: unassigned Top components -> the first placement layer, Bottom -> the second (one placement
+    // layer: everything there). Fiducials / holes untouched. Returns the count assigned.
+    int assign_by_side();
     void make_all_like_root();
 
     // --- fiducial scope / instancing ---
