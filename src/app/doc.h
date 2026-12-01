@@ -21,6 +21,7 @@ struct UndoSnap {
     FactoryModel model;
     Vec2 origin;
     AssemblyInfo info;
+    Project::BomImportLog bom_log;   // R27: the BOM import findings follow the part numbers on undo / redo
     // Import steps (REVIEW_V9 §19): one atomic step that also restores the
     // Gerber layers, board images and import provenance; undo asks first.
     bool is_import = false;

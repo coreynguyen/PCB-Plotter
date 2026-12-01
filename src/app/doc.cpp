@@ -49,6 +49,7 @@ UndoSnap Doc::snap(const std::string& label, bool with_layers) const {
     s.board_outline_src = prj.board_outline_src; s.panel_outline_src = prj.panel_outline_src;
     s.outline_ack_box = prj.outline_ack_box; s.outline_warn_off = prj.outline_warn_off;   // R17b
     s.origin = prj.virtual_origin; s.info = prj.info;
+    s.bom_log = prj.bom_log;
     return s;
 }
 
@@ -58,6 +59,7 @@ void Doc::restore(const UndoSnap& s) {
     prj.board_outline_src = s.board_outline_src; prj.panel_outline_src = s.panel_outline_src;
     prj.outline_ack_box = s.outline_ack_box; prj.outline_warn_off = s.outline_warn_off;   // R17b
     prj.virtual_origin = s.origin; prj.info = s.info;
+    prj.bom_log = s.bom_log;
     for (auto& c : prj.comps) if (c.id >= prj.next_id) prj.next_id = c.id + 1;
     if (s.is_import) {
         prj.layers = s.layers; prj.sources = s.sources; prj.board_images = s.board_images;

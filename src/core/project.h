@@ -295,6 +295,11 @@ enum class PointKind : uint8_t {
     Test
 };
 
+// R26: default SMT export layer names (run order, not physical sides). Projects made before R26 keep "Top SMT" /
+// "Bottom SMT"; nothing depends on a layer's name.
+inline constexpr const char* kSmdSide1 = "SMD Side 1";
+inline constexpr const char* kSmdSide2 = "SMD Side 2";
+
 struct MachineSetup {
     std::string exporter_id;            // plugin id, e.g. "juki.h8h"
     std::string target_dir;
@@ -302,6 +307,9 @@ struct MachineSetup {
     int orientation = 0;                // 0/90/180/270 board rotation
     bool flipped = false;
     Side side = Side::Top;
+    // R26: Board side + Flipped follow the layer's placements (majority side; bottom = flipped). A layer is just a set
+    // of placements -- its name means nothing. Choosing Top / Bottom / Flipped by hand turns this off for the layer.
+    bool side_auto = true;
     Vec2 hard_offset;
     // Legacy CircuitCAM flags: kept so .cpf/old projects round-trip; they do NOT
     // change the exported angle or position any more (specs/ANGLES.md §5).
@@ -347,7 +355,7 @@ struct FactoryModel {
     // "<Project Name> <layer name>.<ext>"). Empty = ask on Generate. MachineSetup::target_dir is legacy.
     std::string export_dir;
     void migrate_export_dir();                  // legacy per-layer folders -> export_dir (first layer's folder wins)
-    static FactoryModel make_default();         // new projects: Top SMT + Bottom SMT export layers
+    static FactoryModel make_default();         // new projects: SMD Side 1 + SMD Side 2 (linked) export layers
     static FactoryModel make_legacy_default();  // pre-R10 default (single "SMT Placement"), used for legacy loads
 };
 
@@ -459,6 +467,15 @@ struct Project {
     std::vector<std::string> revision_notes;
     std::vector<SelectionSet> selection_sets;   // named selection sets (UI, saved)
     std::vector<DocumentRef> documents;         // R19b job-archive index (Files tab)
+    // R27: files waiting for the job archive (e.g. the raw M1 BOM dump of an import). Not saved in the .pcbp:
+    // written into "<archive>" right away when the project has a path, otherwise by the first Save.
+    struct PendingDocument {
+        std::string path;                       // archive name ("BOM/M1 job 123 2026-12-01 0845.xlsx")
+        std::vector<uint8_t> data;
+        std::vector<std::string> tags;
+        std::string note;
+    };
+    std::vector<PendingDocument> pending_documents;
     std::string documents_archive;              // R19b: re-linked archive path (empty = "<Project Name>.zip" next to the .pcbp)
     MfgSides mfg;                       // production side order + per-side profile mapping
     std::string path;                   // file this project was loaded from / saved to
@@ -487,6 +504,9 @@ struct Project {
     void link_bom();                    // copy Number.package into comps lacking a package
     int point_index(const std::string& name) const;
     int auto_assign();                  // apply model-point filters; returns count assigned
+    // R27: CAD import: unassigned Top components -> the first placement layer, Bottom -> the second (one placement
+    // layer: everything there). Fiducials / holes untouched. Returns the count assigned.
+    int assign_by_side();
     void make_all_like_root();
 
     // --- fiducial scope / instancing ---
@@ -534,6 +554,24 @@ struct Project {
         std::vector<std::string> warnings;
     };
     std::vector<SourceRef> sources;
+    // R26: findings of the last BOM import (the wizard's review), kept with the project so they can be brought back:
+    // Checks panel (CheckCode::BomImport), export Validation (warnings, never errors), BOM > Last Import Report.
+    // Quantity mismatches etc. come from the BOM file itself and cannot be recomputed from the project later.
+    struct BomFinding {
+        std::string cat;                // io::review_cat_key ("qty_mismatch", "pn_conflict", ...)
+        std::string title;              // category title ("Quantity mismatches")
+        int sev = 1;                    // 0 info, 1 warning, 2 error (as the review graded it; export never blocks)
+        std::string ref;                // reference ("" = line-level)
+        int line = 0;                   // BOM source line (0 = none)
+        std::string text;
+    };
+    struct BomImportLog {
+        std::string source, job, imported_at;
+        int bom_lines = 0, bom_refs = 0, matched = 0;
+        std::vector<BomFinding> findings;
+        std::string report;             // the full text report shown after the import
+        bool empty() const { return source.empty() && findings.empty() && report.empty(); }
+    } bom_log;
     // --- board photo / AOI image underlays (LEAD_BRIEF §14, core/board_image.h) ---
     std::vector<BoardImage> board_images;
     // --- R16b: Gerber-assisted package acquisition wizard (core/package_resolve.h), persisted "pkg_wizard" ---

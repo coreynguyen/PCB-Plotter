@@ -8,6 +8,7 @@
 //   [view tabs: Plotter | Gerber | Visual Aid | Machine | Notes | ... ]
 //   [status bar: message | view status | coords | units              ]
 // ============================================================================
+#include "../core/job_archive.h"
 #include "../core/autosave.h"
 #include "../platform/crash.h"
 #include <thread>
@@ -571,6 +572,12 @@ bool run_importer(HWND owner, const DocPtr& d, Importer* im, const std::wstring&
             target->prj = std::move(prj);
             target->prj.path = ui::U(path);
             record_source(target->prj, im, path, o, rep);
+            if (im->info().category == "CAD") {   // R27: Top -> first placement layer, Bottom -> second
+                if (int n = target->prj.assign_by_side()) {
+                    sync_auto_sides(target->prj);
+                    toast(std::to_string(n) + " placements assigned to layers by side (Top -> first, Bottom -> second placement layer)", ToastKind::Info, 4.f);
+                }
+            }
             target->parse_all_layers();
             ensure_board_frame(*target, true);
             target->changed(ui::CH_ALL);
@@ -591,6 +598,9 @@ bool run_importer(HWND owner, const DocPtr& d, Importer* im, const std::wstring&
         if (ok && d->prj.layers.size() != layers_before) { d->parse_all_layers(); activate_view(d, ViewKind::Gerber); }
         if (ok && d->prj.info.original_filename.empty()) d->prj.info.original_filename = ui::U(path);
         if (ok) record_source(d->prj, im, path, o, rep);
+        if (ok && im->info().category == "CAD") {   // R27: CAD placements land on their side's layer
+            if (d->prj.assign_by_side()) sync_auto_sides(d->prj);
+        }
         if (ok && fresh_model && !d->prj.comps.empty()) prune_import_export_layers(d->prj);   // R11 P1-03: only Top/Bottom SMT as needed
         if (ok) { ensure_board_frame(*d, true); d->changed(ui::CH_ALL); gui::zoom_extents_doc(d); }
     }
@@ -699,6 +709,14 @@ bool save_document(const DocPtr& d, bool save_as) {
     d->prj.info.modified = ts;
     std::string err;
     bool ok = false;
+    if (!d->prj.pending_documents.empty()) {   // R27: queued job-archive files (raw M1 BOM...) land next to the project first
+        int n = 0;
+        if (io::jobzip::flush_pending_documents(d->prj, io::jobzip::project_archive_path(d->prj, path), err, &n))
+            toast(std::to_string(n) + " file(s) added to the job archive (Files)", ToastKind::Success, 3.f);
+        else
+            toast("Job archive not updated (" + err + "); the files stay queued for the next Save", ToastKind::Warning, 8.f);
+        err.clear();
+    }
     {
         auto snap = std::make_shared<Project>(d->prj);   // workers never see the live project
         const std::string fname = path.substr(path.find_last_of("\\/") + 1);
@@ -1779,6 +1797,8 @@ static void draw_menu_bar() {
         ImGui::Separator();
         menu_item(ID_BOM_EDIT);
         if (ImGui::IsItemHovered()) gui::tooltip("Open the Components > BOM table: every part number, its references, process and package; edit in place");
+        if (menu_item_icon("Last Import Report\xE2\x80\xA6", ui::Icon::Report)) defer([]() { if (app::DocPtr dd = adoc()) app::dlg_bom_last_report(g_hwnd, *dd); });   // R26
+        if (ImGui::IsItemHovered()) gui::tooltip("Reopen the findings of the last BOM import (quantity mismatches, ranges, conflicting lines...). They are kept with the project and also listed in Checks and export Validation");
         ImGui::EndMenu();
     }
     if (doc && ImGui::BeginMenu("Manufacturing")) {

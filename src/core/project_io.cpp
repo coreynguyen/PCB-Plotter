@@ -296,7 +296,7 @@ static Value point_to_json(const ModelPoint& m) {
         const MachineSetup& s = m.machine;
         Value ms = Value::object();
         ms.set("exporter", s.exporter_id); ms.set("dir", s.target_dir); ms.set("file", s.target_file);
-        ms.set("orientation", s.orientation); ms.set("flipped", s.flipped); ms.set("side", (int)s.side);
+        ms.set("orientation", s.orientation); ms.set("flipped", s.flipped); ms.set("side", (int)s.side); ms.set("side_auto", s.side_auto);
         ms.set("offset", v2(s.hard_offset)); ms.set("force_angles", s.force_angle_calc);
         ms.set("single_board", s.single_board); if (s.mirror_angle_when_flipped) ms.set("mirror_angle", true); ms.set("cad_coords", s.use_cad_coords); if (s.place_at_origin) ms.set("place_origin", true);
         if (s.has_origin) ms.set("origin", v2(s.origin));
@@ -322,6 +322,7 @@ static ModelPoint point_from_json(const Value& o) {
         MachineSetup& s = m.machine;
         s.exporter_id = ms["exporter"].str(); s.target_dir = ms["dir"].str(); s.target_file = ms["file"].str();
         s.orientation = ms["orientation"].i(); s.flipped = ms["flipped"].b(); s.side = (Side)ms["side"].i();
+        s.side_auto = ms["side_auto"].b(true);   // R26: absent (older projects) = automatic
         s.hard_offset = v2(ms["offset"]); s.force_angle_calc = ms["force_angles"].b(true);
         s.single_board = ms["single_board"].b(); s.mirror_angle_when_flipped = ms["mirror_angle"].b(); s.use_cad_coords = ms["cad_coords"].b(); s.place_at_origin = ms["place_origin"].b();
         if (ms.has("origin")) { s.has_origin = true; s.origin = v2(ms["origin"]); }
@@ -468,6 +469,23 @@ Value project_to_json(const Project& p, bool include_layers_content) {
         }
         o.set("sources", a);
     }
+    if (!p.bom_log.empty()) {   // R26
+        Value b = Value::object();
+        b.set("source", p.bom_log.source); b.set("job", p.bom_log.job); b.set("at", p.bom_log.imported_at);
+        b.set("lines", p.bom_log.bom_lines); b.set("refs", p.bom_log.bom_refs); b.set("matched", p.bom_log.matched);
+        Value f = Value::array();
+        for (auto& x : p.bom_log.findings) {
+            Value e = Value::object();
+            e.set("cat", x.cat); e.set("title", x.title); e.set("sev", x.sev);
+            if (!x.ref.empty()) e.set("ref", x.ref);
+            if (x.line) e.set("line", x.line);
+            e.set("text", x.text);
+            f.push(e);
+        }
+        b.set("findings", f);
+        b.set("report", p.bom_log.report);
+        o.set("bom_log", b);
+    }
     if (!p.board_images.empty()) {
         Value a = Value::array();
         for (auto& bi : p.board_images) {
@@ -606,6 +624,14 @@ bool project_from_json(const Value& o, Project& p, std::string& err) {
         }
         p.mfg.last_validation = m["last_validation"].str();
         migrate_sides_to_links(p);   // R18d: production-sides config -> export-layer links (defined above)
+    }
+    if (o.has("bom_log")) {   // R26
+        const Value& b = o["bom_log"];
+        p.bom_log.source = b["source"].str(); p.bom_log.job = b["job"].str(); p.bom_log.imported_at = b["at"].str();
+        p.bom_log.bom_lines = b["lines"].i(); p.bom_log.bom_refs = b["refs"].i(); p.bom_log.matched = b["matched"].i();
+        for (auto& e : b["findings"].items())
+            p.bom_log.findings.push_back({e["cat"].str(), e["title"].str(), e["sev"].i(1), e["ref"].str(), e["line"].i(), e["text"].str()});
+        p.bom_log.report = b["report"].str();
     }
     for (auto& e : o["sources"].items()) {
         Project::SourceRef sr;

@@ -140,12 +140,14 @@ void FactoryModel::migrate_export_dir() {
     for (auto& m : points) m.machine.target_dir.clear();
 }
 FactoryModel FactoryModel::make_default() {
-    // R10 (REVIEW_V9 export layers): ordinary SMT projects start with Top SMT + Bottom SMT.
+    // R10 (REVIEW_V9 export layers): ordinary SMT projects start with two SMT layers.
+    // R26 (user): layers are sets of placements, not sides: "SMD Side 1" / "SMD Side 2" (run order), linked as one
+    // two-sided job. Which physical side each runs (and Flip) follows its placements (MachineSetup::side_auto).
     FactoryModel m = make_legacy_default();
     ModelPoint top = m.points[0];
-    top.name = "Top SMT"; top.side = top.machine.side = Side::Top; top.machine.flipped = false;
+    top.name = kSmdSide1; top.side = top.machine.side = Side::Top; top.machine.flipped = false; top.link = 1;
     ModelPoint bot = top;
-    bot.name = "Bottom SMT"; bot.color = 0xFF0CA678; bot.side = bot.machine.side = Side::Bottom; bot.machine.flipped = true;
+    bot.name = kSmdSide2; bot.color = 0xFF0CA678; bot.side = bot.machine.side = Side::Bottom; bot.machine.flipped = true; bot.link = 1;
     m.points[0] = top;
     m.points.insert(m.points.begin() + 1, bot);
     // R12 §16: new projects get the layers this SMT workflow uses: Top SMT, Bottom SMT, Hand Load, Through-Hole.
@@ -153,7 +155,7 @@ FactoryModel FactoryModel::make_default() {
     // ("SMT/T-Hole (1 Side)"; process points of its factory modeler - not an IPC classification) and stay in
     // make_legacy_default() for legacy projects / .cpf imports.
     std::vector<ModelPoint> keep;
-    for (auto& p : m.points) if (p.name == "Top SMT" || p.name == "Bottom SMT" || p.name == "Hand Load") keep.push_back(p);
+    for (auto& p : m.points) if (p.name == kSmdSide1 || p.name == kSmdSide2 || p.name == "Hand Load") keep.push_back(p);
     for (auto& p : m.points) if (p.name == "Hand Load") {
         ModelPoint th = p;
         th.name = "Through-Hole"; th.process_type = "TH"; th.color = 0xFF7048E8;
@@ -518,6 +520,22 @@ int Project::auto_assign() {
     return n;
 }
 
+int Project::assign_by_side() {
+    std::vector<int> pts;
+    for (size_t i = 0; i < model.points.size(); ++i)
+        if (model.points[i].kind == PointKind::Placement) pts.push_back((int)i);
+    if (pts.empty()) return 0;
+    const int top = pts[0], bottom = pts.size() > 1 ? pts[1] : pts[0];
+    int n = 0;
+    for (auto& c : comps) {
+        if (c.feature != Feature::Component || c.assigned_point >= 0) continue;
+        c.assigned_point = c.side == Side::Bottom ? bottom : top;
+        ++n;
+    }
+    if (n) dirty = true;
+    return n;
+}
+
 void Project::make_all_like_root() {
     // Single-image model: all components are stored once (root image) and
     // replicated by the panel transform, so assignments are inherently shared.
@@ -752,17 +770,52 @@ MarkerGeom marker_geom(const Package& p) {
             const double lx = std::fabs(std::cos(deg2rad(d.rot))) * d.w + std::fabs(std::sin(deg2rad(d.rot))) * d.h;
             const double ly = std::fabs(std::sin(deg2rad(d.rot))) * d.w + std::fabs(std::cos(deg2rad(d.rot))) * d.h;
             Vec2 off;
+            // R27 (Allegro SOT-223 / 6-pad crystal): the row pin 1 sits in decides first. Other leads on pin 1's
+            // horizontal line -> the dot goes vertically toward the body; on its vertical line -> horizontally.
+            // Near-square leads used to fall through to the diagonal and the dot landed between pins 1 and 2.
+            const double rt = 0.25 * std::max(0.05, std::min(lx, ly));
+            // the row is given by pin 1's nearest aligned neighbour (pitch), not by any lead on the same line
+            // (a 2-row part has the opposite row's lead on pin 1's vertical too)
+            double nh = 1e300, nv = 1e300;
+            for (size_t j = 0; j < p.pads.size(); ++j) {
+                if ((int)j == i1) continue;
+                const Vec2 q = p.pads[j].pos - d.pos;
+                if (std::fabs(q.y) < rt && std::fabs(q.x) > rt) nh = std::min(nh, std::fabs(q.x));
+                if (std::fabs(q.x) < rt && std::fabs(q.y) > rt) nv = std::min(nv, std::fabs(q.y));
+            }
+            const bool row_h = nh < 1e300 && nh < 0.8 * nv, row_v = nv < 1e300 && nv < 0.8 * nh;
+            if (row_h && !row_v && ay > 1e-9) off = {0, (u.y > 0 ? 1 : -1) * (ly / 2 + s * 1.6)};
+            else if (row_v && !row_h && ax > 1e-9) off = {(u.x > 0 ? 1 : -1) * (lx / 2 + s * 1.6), 0};
             // R13 (P1-05, U10 QFP corner pin): an elongated lead points at the body along its long axis, so the
             // marker goes just past its inner end on that axis. Only round / square leads (BGA, LGA) use the
             // pattern-centroid direction (corner pins of a QFP used to get a diagonal dot "in the middle of nowhere").
-            if (lx > 1.5 * ly && ax > 1e-9) off = {(u.x > 0 ? 1 : -1) * (lx / 2 + s * 1.6), 0};
+            else if (lx > 1.5 * ly && ax > 1e-9) off = {(u.x > 0 ? 1 : -1) * (lx / 2 + s * 1.6), 0};
             else if (ly > 1.5 * lx && ay > 1e-9) off = {0, (u.y > 0 ? 1 : -1) * (ly / 2 + s * 1.6)};
             else if (ax > 1.8 * ay) off = {(u.x > 0 ? 1 : -1) * (lx / 2 + s * 1.6), 0};
             else if (ay > 1.8 * ax) off = {0, (u.y > 0 ? 1 : -1) * (ly / 2 + s * 1.6)};
             else { const double L = std::hypot(u.x, u.y); off = L > 1e-9 ? u * ((std::max(lx, ly) / 2 + s * 1.6) / L) : Vec2{}; }
             // never past the centroid on tiny parts
-            if (std::hypot(off.x, off.y) > 0.8 * std::hypot(u.x, u.y)) off = u * 0.5;
+            // (R27: an axis offset is shortened along its own axis; turning it into the diagonal put the dot between
+            // pins 1 and 2 on small SOT-353 / SC-70 parts)
+            if (off.y == 0 && off.x != 0) { const double c = 0.8 * ax; if (std::fabs(off.x) > c) off.x = off.x > 0 ? c : -c; }
+            else if (off.x == 0 && off.y != 0) { const double c = 0.8 * ay; if (std::fabs(off.y) > c) off.y = off.y > 0 ? c : -c; }
+            else if (std::hypot(off.x, off.y) > 0.8 * std::hypot(u.x, u.y)) off = u * 0.5;
             m.at = d.pos + off;
+            // R27: the dot must read as pin 1: if another lead is nearer to it than pin 1, pull it back toward pin 1
+            auto edge = [](const Pad& q, Vec2 v) {   // distance to the lead's rectangle (rotation ignored past 90-steps)
+                const double hw = 0.5 * (std::fabs(std::cos(deg2rad(q.rot))) * q.w + std::fabs(std::sin(deg2rad(q.rot))) * q.h);
+                const double hh = 0.5 * (std::fabs(std::sin(deg2rad(q.rot))) * q.w + std::fabs(std::cos(deg2rad(q.rot))) * q.h);
+                const double dx = std::max(0.0, std::fabs(v.x - q.pos.x) - hw), dy = std::max(0.0, std::fabs(v.y - q.pos.y) - hh);
+                return std::hypot(dx, dy);
+            };
+            for (int it = 0; it < 8; ++it) {
+                const double d1 = edge(d, m.at);
+                bool other = false;
+                for (size_t j = 0; j < p.pads.size() && !other; ++j)
+                    if ((int)j != i1 && edge(p.pads[j], m.at) < d1 - 1e-6) other = true;
+                if (!other) break;
+                m.at = d.pos + (m.at - d.pos) * 0.7;
+            }
         }
     }
     Vec2 dv = (i1 >= 0 ? p.pads[i1].pos : m.at) - c;

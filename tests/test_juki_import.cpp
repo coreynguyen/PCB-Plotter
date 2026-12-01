@@ -100,7 +100,7 @@ static void round_trip(PluginRegistry& r, const Project& src, const char* label,
         const bool ok = ji->run(path, default_options(ji->info()), q, rep, err);
         CHECK(ok);
         if (!ok) { std::printf("  %s import: %s\n", id.c_str(), err.c_str()); continue; }
-        const int pt = q.point_index("Top SMT");
+        const int pt = q.point_index(kSmdSide1);
         CHECK(pt >= 0);
         CHECK(q.model.points[(size_t)pt].has_machine && q.model.points[(size_t)pt].machine.exporter_id == id);
         CHECK((int)q.images.size() == expect_images);
@@ -215,7 +215,7 @@ static void test_juki_resaves(PluginRegistry& r) {
         if (src.empty()) continue;
         Project q;
         CHECK(imp(r, "juki.hlc", dir + f, q));
-        const int pt = q.point_index("Top SMT");
+        const int pt = q.point_index(kSmdSide1);
         CHECK(pt >= 0);
         if (pt < 0) continue;
         std::vector<uint8_t> b;
@@ -256,7 +256,7 @@ static void test_juki_resaves(PluginRegistry& r) {
     const auto ref = slurp(dir + "single.h8h");
     Project q;
     CHECK(imp(r, "juki.hlc", dir + "pcbp_v11.h8h", q));
-    const int pt = q.point_index("Top SMT");
+    const int pt = q.point_index(kSmdSide1);
     CHECK(pt >= 0);
     if (pt >= 0 && !ref.empty()) {
         auto& o = q.model.points[(size_t)pt].machine.options;
@@ -280,7 +280,7 @@ static void test_supply_angle(PluginRegistry& r) {
     const auto orig = slurp(src);
     Project q;
     CHECK(imp(r, "juki.hlc", src, q));
-    const int pt = q.point_index("Top SMT");
+    const int pt = q.point_index(kSmdSide1);
     CHECK(pt >= 0 && !q.parts.empty());
     if (pt < 0 || q.parts.empty()) return;
     PartNumber& pn = q.parts.begin()->second;
@@ -322,7 +322,7 @@ static void test_supply_angle(PluginRegistry& r) {
         CHECK(p2.supply_angle_set && near(p2.supply_angle, k.want));
         CHECK(p2.packaging == (k.kind == 1 ? "Tape" : k.kind == 2 ? "Stick" : k.kind == 3 ? "Tray" : ""));
         std::vector<uint8_t> b2;
-        CHECK(export_point(r, q2, q2.point_index("Top SMT"), "juki.h8h", b2));
+        CHECK(export_point(r, q2, q2.point_index(kSmdSide1), "juki.h8h", b2));
         CHECK(first_diff(b, b2) == (size_t)-1);
         // the supply angle never changes placement angles
         MachineJob j; std::string je; CHECK(build_machine_job(t, pt, j, je));

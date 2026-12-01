@@ -207,6 +207,12 @@ bool is_image_name(const std::string& name);
 
 // Archive file for a project: dir(pcbp) / sanitized(project_name or pcbp stem) + ".zip". Empty when no pcbp path.
 std::string archive_path_for(const std::string& pcbp_path, const std::string& project_name);
+// R27: the project's archive (re-linked documents_archive, relative to the .pcbp, else archive_path_for) for a
+// .pcbp at `pcbp_path` (pass the Save As target before Project::path is updated). Empty when no path.
+std::string project_archive_path(const Project& p, const std::string& pcbp_path);
+// R27: writes Project::pending_documents into `zip_path` (created when missing), refreshes the index (category from the
+// top folder, tags and note from the pending entry) and clears the queue. Nothing to do -> true, *written = 0.
+bool flush_pending_documents(Project& p, const std::string& zip_path, std::string& err, int* written = nullptr);
 std::string sanitize_file_name(const std::string& s);
 // Unique archive name for `name` under `folder` ("Drawing/x.pdf", "Drawing/x (2).pdf", ...).
 std::string unique_name(const Zip* z, const std::string& folder, const std::string& file_name, const std::set<std::string>& taken = {});

@@ -320,9 +320,12 @@ void Form::draw_imgui() {
     const float col_gap = S(18);
     const float colw = two_col_ ? (W0 - col_gap) * 0.5f : W0;
     int col = 0;
+    bool folded = false;   // R26: inside a collapsed section
     for (size_t idx = 0; idx < fields_.size(); ++idx) {
         Field& f = fields_[idx];
         if (!pages_.empty() && f.page != cur_page) continue;
+        if (f.type == Field::Type::Heading || f.type == Field::Type::Separator) folded = false;
+        else if (folded) continue;
         ImGui::PushID((int)idx);
         const bool wide = f.full_width || !two_col_ || f.type == Field::Type::Heading;
         if (wide && col == 1) col = 0;
@@ -351,11 +354,32 @@ void Form::draw_imgui() {
         case Field::Type::Heading: {
             ImGui::Dummy(ImVec2(0, S(4)));
             ImVec2 hp = ImGui::GetCursorScreenPos();
-            ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(hp.x, hp.y + S(2)), ImVec2(hp.x + S(3), hp.y + ImGui::GetFontSize() - S(1)), t.accent, S(2));
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + S(10));
+            ImDrawList* hdl = ImGui::GetWindowDrawList();
+            if (f.collapsible) {   // R26: whole heading row is the toggle; chevron in place of the accent bar
+                const float rh = ImGui::GetFontSize() + S(4);
+                if (ImGui::InvisibleButton("##fold", ImVec2(cw, rh))) f.open = !f.open;
+                const bool hov = ImGui::IsItemHovered();
+                if (hov) { ImGui::SetMouseCursor(ImGuiMouseCursor_Hand); gui::tooltip(f.open ? "Click to collapse" : "Click to expand"); }
+                if (hov) hdl->AddRectFilled(ImVec2(hp.x - S(4), hp.y - S(2)), ImVec2(hp.x + cw, hp.y + rh), (t.accent & 0x00FFFFFF) | 0x18000000, S(4));
+                ImGui::SetCursorScreenPos(hp);
+                const float a = S(4.5f), cx = hp.x + S(5), cy = hp.y + ImGui::GetFontSize() * 0.5f;
+                if (f.open) hdl->AddTriangleFilled(ImVec2(cx - a, cy - a * 0.6f), ImVec2(cx + a, cy - a * 0.6f), ImVec2(cx, cy + a * 0.7f), t.accent);
+                else hdl->AddTriangleFilled(ImVec2(cx - a * 0.6f, cy - a), ImVec2(cx - a * 0.6f, cy + a), ImVec2(cx + a * 0.7f, cy), t.accent);
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + S(16));
+                folded = !f.open;
+            } else {
+                hdl->AddRectFilled(ImVec2(hp.x, hp.y + S(2)), ImVec2(hp.x + S(3), hp.y + ImGui::GetFontSize() - S(1)), t.accent, S(2));
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + S(10));
+            }
             ImGui::PushFont(g_font_bold);
             ImGui::TextUnformatted(U(f.label).c_str());
             ImGui::PopFont();
+            if (f.collapsible && !f.open && f.summary) {
+                ImGui::SameLine(0, S(10));
+                ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim);
+                ImGui::TextUnformatted(U(f.summary(*this)).c_str());
+                ImGui::PopStyleColor();
+            }
             float lx = ImGui::GetItemRectMax().x + S(10);
             float ly = (ImGui::GetItemRectMin().y + ImGui::GetItemRectMax().y) * 0.5f;
             if (lx < hp.x + cw) ImGui::GetWindowDrawList()->AddLine(ImVec2(lx, ly), ImVec2(hp.x + cw, ly), t.border);
@@ -376,7 +400,12 @@ void Form::draw_imgui() {
             break;
         case Field::Type::Text: case Field::Type::Number:
             lbl(); ImGui::SameLine(ctl_rel);
+            if (!focus_done_ && f.key == focus_key_) { ImGui::SetKeyboardFocusHere(); focus_done_ = true; }   // R27
             if (edit_text(f, false, ctl_w, 0)) changed.push_back(f.key);
+            if (!focus_key_.empty() && f.key == focus_key_ && ImGui::IsItemActive() &&
+                (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) enter_in_focus_ = true;
+            if (!focus_key_.empty() && f.key == focus_key_ && ImGui::IsItemDeactivated() &&
+                (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) enter_in_focus_ = true;
             break;
         case Field::Type::Multiline:
             if (!f.label.empty()) { ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim); ImGui::TextUnformatted(U(f.label).c_str()); ImGui::PopStyleColor(); }
@@ -554,7 +583,8 @@ void Form::draw_imgui() {
         const bool enter = (focused && !nav_other && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) ||
                            (focused && !nav_other && ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
         if (enter && default_cancel_ && cancel_) { result_ = false; done_ = true; }   // R21: Cancel is the default action
-        else if (enter) ok_pressed = true;
+        else if (enter || enter_in_focus_) ok_pressed = true;
+        enter_in_focus_ = false;
     }
     if (ok_pressed) {
         pending_.push_back([this]() {

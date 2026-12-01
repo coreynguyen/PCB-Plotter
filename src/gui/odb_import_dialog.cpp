@@ -259,7 +259,7 @@ int prune_import_export_layers(Project& prj) {
     std::vector<ModelPoint> keep;
     for (size_t i = 0; i < pts.size(); ++i) {
         const ModelPoint& p = pts[i];
-        const bool k = used[i] || (p.name == "Top SMT" && top) || (p.name == "Bottom SMT" && bot);
+        const bool k = used[i] || ((p.name == "Top SMT" || p.name == kSmdSide1) && top) || ((p.name == "Bottom SMT" || p.name == kSmdSide2) && bot);
         if (!k) continue;
         remap[i] = (int)keep.size();
         keep.push_back(p);

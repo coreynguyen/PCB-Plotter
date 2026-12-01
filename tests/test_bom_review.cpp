@@ -106,8 +106,40 @@ static void real() {
     std::printf("%s", bom_review_text(r).c_str());
 }
 
+// R27: DNP written into the reference cell ("C256 = DNP", "R1 = DNP R2 = DNP", "R5 R6=DNP R7"), DNP repeated on two lines
+static void dnp_in_ref_cell() {
+    std::printf("== DNP in the reference cell\n");
+    std::vector<std::vector<std::string>> rows = {
+        {"J-1", "0", "10", "", "W", "B1", "DNP", "NOTA", "Do Not Populate", "C256 = DNP", "1", "EA", "", "", "t", ""},
+        {"J-1", "0", "20", "", "W", "B2", "DNP", "NOTA", "Do Not Populate", "R1 = DNP R2 = DNP", "2", "EA", "", "", "t", ""},
+        {"J-1", "0", "30", "", "W", "B3", "RES-A", "SMD", "RES A", "R5 R6=DNP R7", "3", "EA", "", "", "t", ""},
+        {"J-1", "0", "40", "", "W", "B4", "DNP", "NOTA", "Do Not Populate", "C256 R1 C9", "3", "EA", "", "", "t", ""}};
+    BomSource src;
+    std::string err;
+    CHECK(bom_source_from_bytes(m1_rows_to_tsv(m1_bom_headers(), rows), "dnp.tsv", src, err));
+    BomOptions2 opt;
+    BomPreview p;
+    preview_m1(src, opt, p);
+    std::set<std::string> board{"C256", "C9", "R1", "R2", "R5", "R6", "R7"};
+    BomReview r = bom_review(p, board, "dnp.tsv", "J-1", "2026-12-01 12:00");
+    CHECK(r.count(ReviewCat::QtyMismatch) == 0);          // "=" and "DNP" are not references
+    CHECK(r.count(ReviewCat::NotOnBoard) == 0);
+    CHECK(r.count(ReviewCat::Duplicate) == 0);            // C256 / R1 DNP on two lines: info only
+    CHECK(r.matched == 7 && r.bom_refs == 7);
+    bool r6_dnp = false, r5_fit = false, r7_fit = false;
+    for (auto& b : p.lines)
+        for (auto& x : b.refs) {
+            if (x == "R6") r6_dnp = b.dnp && b.pn == "RES-A";
+            if (x == "R5") r5_fit = !b.dnp && b.pn == "RES-A";
+            if (x == "R7") r7_fit = !b.dnp;
+        }
+    CHECK(r6_dnp && r5_fit && r7_fit);                     // only the annotated reference of a fitted line is DNP
+    for (auto& b : p.lines) for (auto& x : b.refs) CHECK(x != "=" && x != "DNP");
+}
+
 int main() {
     synthetic();
+    dnp_in_ref_cell();
     real();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

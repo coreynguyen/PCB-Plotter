@@ -2506,6 +2506,13 @@ void FilesView::draw(ImVec2 size) {
         ImGui::TextWrapped("The job archive cannot be read: %s", s.err.c_str());
         ImGui::PopStyleColor();
     } else if (!s.legacy.empty() && !s.legacy_later) draw_legacy(s);
+    if (!doc->prj.pending_documents.empty()) {   // R27: queued files (raw M1 BOM...) waiting for the archive
+        std::string names;
+        for (auto& pd : doc->prj.pending_documents) names += (names.empty() ? "" : ", ") + base_of(pd.path);
+        ImGui::PushStyleColor(ImGuiCol_Text, th().text_dim);
+        ImGui::TextWrapped("Waiting for the job archive (written on Save): %s", names.c_str());
+        ImGui::PopStyleColor();
+    }
     const ImVec2 av = ImGui::GetContentRegionAvail();
     const float tw = std::clamp(av.x * 0.17f, S(200), S(260));
     const float dw = std::clamp(av.x * 0.24f, S(260), S(400));

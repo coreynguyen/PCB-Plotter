@@ -49,6 +49,9 @@ inline std::vector<ExportIssue> export_preflight(const Project& p, const ExportR
 std::vector<ExportIssue> export_preflight_point(const Project& p, int point);
 std::vector<ExportIssue> export_preflight_link(const Project& p, int link);
 
+// R26: Project::bom_log findings as export Warnings (one per category); appended by every preflight.
+void bom_log_issues(const Project& p, std::vector<ExportIssue>& v);
+
 // Confirmation text: errors and warnings in separate sections (Info is never listed).
 std::string export_review_text(const std::vector<ExportIssue>& v, size_t max_lines_per_group = 12, bool group_headers = true);
 

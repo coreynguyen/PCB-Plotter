@@ -46,6 +46,7 @@ struct Db {
     std::unordered_map<uint32_t, std::string> str;
     std::vector<std::pair<uint32_t, uint32_t>> idx;   // (key, offset) sorted by key
     double div = 100.0, unit_mm = 0.0254;
+    int pin_shift = 0;                                // R27: 0 (17.2) / 4 (17.4) extra bytes in the 0x0D pin record
 
     bool in(size_t o, size_t len) const { return o <= n && len <= n - o; }
     uint8_t u8(size_t o) const { return in(o, 1) ? p[o] : 0; }
@@ -158,14 +159,47 @@ void read_outline(const Db& db, CadBuilder& b) {
 
 double norm_deg(double a) { a = std::fmod(a, 360.0); if (a < 0) a += 360.0; return a; }
 
+// R27: pin-record layout check. For up to 400 placed pads, local pin position -> board (placement origin, rotation,
+// bottom mirror) is compared with the centre of the pad's stored extent; the shift matching most pads wins.
+// -1 when no candidate matches at least half of the sampled pads.
+int pin_layout_shift(const Db& db) {
+    int best = -1, best_hit = 0, tried = 0;
+    for (int shift : {0, 4}) {
+        int hit = 0, n = 0;
+        for (auto& [key, o] : db.idx) {
+            if (n >= 400) break;
+            if (db.p[o] != T_PLACED || !db.in(o, 0x48) || db.u8(o + 2) > 1) continue;
+            const uint32_t rot_md = db.u32(o + 0x1c);
+            if (rot_md >= 360000u * 4) continue;
+            const Vec2 at = db.pt(o + 0x20);
+            const bool bot = db.u8(o + 2) == 1;
+            int guard = 0;
+            for (uint32_t k = db.u32(o + 0x30); k && guard < 64 && n < 400; ++guard) {
+                const size_t pd = db.get(k, T_PAD, 0x54);
+                if (!pd || db.u32(pd + 0x1c) != key) break;
+                if (size_t pn = db.get(db.u32(pd + 0x24), T_PIN, 0x2c + shift)) {
+                    const Vec2 a = local_to_abs(db.pt(pn + 0x10 + shift), at, rot_md / 1000.0, bot);
+                    const Vec2 lo = db.pt(pd + 0x44), hi = db.pt(pd + 0x4c);
+                    ++n;
+                    if (std::hypot(a.x - (lo.x + hi.x) / 2, a.y - (lo.y + hi.y) / 2) < 0.01 + 0.02 * std::hypot(hi.x - lo.x, hi.y - lo.y)) ++hit;
+                }
+                k = db.u32(pd + 0x18);
+            }
+        }
+        tried = std::max(tried, n);
+        if (n && hit > best_hit && hit * 2 >= n) { best = shift; best_hit = hit; }
+    }
+    return tried ? best : -1;
+}
+
 } // namespace
 
 int sniff_allegro_brd(const std::string& path, const std::string& head) {
     (void)path;
     if (head.size() < 8) return 0;
     const uint8_t* h = (const uint8_t*)head.data();
-    // magic: 00 vv MM 00  (MM = major db version 0x0F..0x18)
-    if (h[0] == 0 && h[3] == 0 && h[2] >= 0x0F && h[2] <= 0x18 && head.find("<eagle") == std::string::npos) {
+    // magic: bb vv MM 00  (MM = major db version 0x0F..0x18; bb = build, 0 up to 17.2, e.g. 0x02 in 0x00140902)
+    if (h[0] <= 0x0F && h[3] == 0 && h[2] >= 0x0F && h[2] <= 0x18 && head.find("<eagle") == std::string::npos) {
         return h[2] == 0x14 ? 90 : 60;   // other versions still claim the file so the user gets a clear error
     }
     return 0;
@@ -182,17 +216,18 @@ bool import_allegro_brd_data(const std::string& data, Project& prj, const CadImp
     const uint32_t magic = db.u32(0);
     const unsigned major = (magic >> 16) & 0xFF, minor = (magic >> 8) & 0xFF;
     char mbuf[16]; std::snprintf(mbuf, sizeof mbuf, "0x%08X", magic);
-    if ((magic & 0xFF0000FFu) != 0 || major < 0x0F || major > 0x18) {
+    if ((magic & 0xFF000000u) != 0 || (magic & 0xFFu) > 0x0F || major < 0x0F || major > 0x18) {
         err = "Allegro .brd: not an Allegro board database (magic " + std::string(mbuf) + ")";
         return false;
     }
-    if (major != 0x14 || minor > 0x08) {
+    if (major != 0x14 || minor > 0x09) {
         err = "Allegro .brd: unsupported database version " + std::string(mbuf) +
-              " (supported: Allegro 17.x, 0x0014xx00 up to 0x00140800). Export ODB++, IPC-2581 or an extract file instead.";
+              " (supported: Allegro 17.x, 0x00140000 up to 0x001409xx). Export ODB++, IPC-2581 or an extract file instead.";
         return false;
     }
     res.source_name = "database " + std::string(mbuf);
-    if (minor != 0x04) res.warnings.push_back("Allegro .brd: database " + std::string(mbuf) + " not verified (verified: 0x00140400)");
+    if (minor != 0x04 && minor != 0x09)
+        res.warnings.push_back("Allegro .brd: database " + std::string(mbuf) + " not verified (verified: 0x00140400, 0x00140902)");
 
     const uint32_t ucode = db.u32(kUnitsOff), divisor = db.u32(kDivisorOff);
     switch (ucode) {
@@ -214,6 +249,12 @@ bool import_allegro_brd_data(const std::string& data, Project& prj, const CadImp
     size_t objs = 0;
     if (!parse_strings(db, objs, err)) return false;
     build_index(db, objs);
+
+    // R27: the symbol pin record (0x0D) grew a field in 17.4 (0x001409xx): position / padstack / rotation sit 4 bytes
+    // later. Decided from the data: the layout whose pin positions put the placed pads where their stored extents
+    // are wins (0x00140400: +0x10, 0x00140902: +0x14).
+    db.pin_shift = pin_layout_shift(db);
+    if (db.pin_shift < 0) { db.pin_shift = minor >= 0x09 ? 4 : 0; res.warnings.push_back("Allegro .brd: pin layout not confirmed by pad extents"); }
 
     CadBuilder b(opt, res);
     if (opt.import_board) read_outline(db, b);
@@ -250,11 +291,12 @@ bool import_allegro_brd_data(const std::string& data, Project& prj, const CadImp
             const size_t pd = db.get(k, T_PAD, 0x54);
             if (!pd || db.u32(pd + 0x1c) != key) break;
             CadPin pin;
-            if (size_t pn = db.get(db.u32(pd + 0x24), T_PIN, 0x2c)) {
+            if (size_t pn = db.get(db.u32(pd + 0x24), T_PIN, 0x2c + db.pin_shift)) {
+                const size_t ps_ = (size_t)db.pin_shift;
                 pin.name = db.s(db.u32(pn + 8));
-                pin.pos = db.pt(pn + 0x10);
-                pin.rot = norm_deg(db.u32(pn + 0x28) / 1000.0);
-                if (size_t ps = db.get(db.u32(pn + 0x18), T_PADSTACK, 0x10)) {
+                pin.pos = db.pt(pn + 0x10 + ps_);
+                pin.rot = norm_deg(db.u32(pn + 0x28 + ps_) / 1000.0);
+                if (size_t ps = db.get(db.u32(pn + 0x18 + ps_), T_PADSTACK, 0x10)) {
                     CadPin g;
                     if (guess_padstack(db.s(db.u32(ps + 0xc)), db.unit_mm, g)) { pin.drill = g.drill; pin.shape = g.shape; }
                 }

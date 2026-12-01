@@ -150,6 +150,45 @@ bool bom_text_is_dnp(const std::string& s, const std::vector<std::string>& token
     return false;
 }
 
+// R27: DNP written INTO the reference cell ("C256 = DNP", "R1 = DNP R2 = DNP", "R5 (DNP)", "U3:DNI", "DNP: R7 R8").
+// Returns the cell without the annotations; `marked` gets the references the annotation applies to (the reference
+// right before it; every reference when the annotation comes first) and `all` is set when nothing but annotated
+// references remain. "=" / ":" connectors and the DNP words never become references.
+static std::string strip_ref_dnp_notes(const std::string& cell, const std::vector<std::string>& tokens,
+                                       std::set<std::string>& marked, bool& all) {
+    std::vector<std::string> tk;   // order-preserving split; "=" ":" "(" ")" "[" "]" are their own separators
+    std::string cur;
+    auto flush = [&]() { if (!cur.empty()) tk.push_back(cur); cur.clear(); };
+    for (char ch : cell) {
+        if (ch == ' ' || ch == '\t' || ch == ',' || ch == ';' || ch == '\n' || ch == '\r') { flush(); continue; }
+        if (ch == '=' || ch == ':' || ch == '(' || ch == ')' || ch == '[' || ch == ']') { flush(); tk.push_back(std::string(1, ch)); continue; }
+        cur += ch;
+    }
+    flush();
+    auto is_note = [&](const std::string& t) { return std::isalpha((unsigned char)t[0]) && !std::any_of(t.begin(), t.end(), [](char c) { return c >= '0' && c <= '9'; }) &&
+                                                      bom_text_is_dnp(t, tokens, false); };
+    bool any = false, lead = false;
+    std::string out, prev;
+    for (size_t i = 0; i < tk.size(); ++i) {
+        const std::string& t = tk[i];
+        if (t == "=" || t == ":" || t == "(" || t == ")" || t == "[" || t == "]") continue;
+        if (is_note(t)) {
+            any = true;
+            if (prev.empty()) lead = true; else marked.insert(to_upper(prev));
+            prev.clear();
+            continue;
+        }
+        if (!out.empty()) out += ' ';
+        out += t;
+        // a range end ("R1 - R5") is not a reference of its own; a following note still names the last token
+        prev = t == "-" ? std::string() : t;
+    }
+    if (!any) return cell;
+    if (lead) { marked.clear(); all = true; return out; }
+    all = false;
+    return out;
+}
+
 // DNP / Option column cell: token list, else a boolean flag (Yes/No/X/1, inverted for "Fitted").
 static bool dnp_column_cell(const std::string& s, bool invert, const std::vector<std::string>& tokens, bool& understood) {
     understood = true;
@@ -271,6 +310,9 @@ void bom_rebuild(BomPreview& p, const BomOptions2& opt) {
         b.vendor_pn = get(r, Role::VendorPN);
         b.process = get(r, Role::Process);
         std::string refs = cr >= 0 && cr < (int)r.cells.size() ? r.cells[cr] : std::string();
+        std::set<std::string> ref_dnp;   // R27: references marked DNP inside the reference cell
+        bool ref_dnp_all = false;
+        if (opt.dnp_from_text && opt.dnp != DnpMode::Ignore) refs = strip_ref_dnp_notes(refs, opt.dnp_tokens, ref_dnp, ref_dnp_all);
         if (opt.expand_refs) {
             RefExpansion ex = expand_refs_ex(refs, ro);
             b.refs = std::move(ex.refs);
@@ -295,6 +337,24 @@ void bom_rebuild(BomPreview& p, const BomOptions2& opt) {
         }
         if (!b.dnp && opt.dnp_from_text)
             b.dnp = bom_text_is_dnp(b.value, opt.dnp_tokens) || bom_text_is_dnp(b.description, opt.dnp_tokens) || bom_text_is_dnp(b.pn, opt.dnp_tokens);
+        // R27: "C256 = DNP" in the reference cell: every reference annotated -> the line is DNP; some annotated ->
+        // they go to their own DNP line below (same line number) and the rest stay fitted
+        BomLine dnp_part;
+        if (opt.dnp != DnpMode::Ignore && (ref_dnp_all || !ref_dnp.empty())) {
+            bool every = ref_dnp_all;
+            if (!every) { every = true; for (auto& x : b.refs) every &= ref_dnp.count(to_upper(x)) > 0; }
+            if (every) b.dnp = true;
+            else if (!b.dnp) {
+                dnp_part = b;
+                dnp_part.refs.clear();
+                std::vector<std::string> keep;
+                for (auto& x : b.refs) (ref_dnp.count(to_upper(x)) ? dnp_part.refs : keep).push_back(x);
+                b.refs = std::move(keep);
+                dnp_part.dnp = true;
+            }
+            p.issues.push_back({b.line, "DNP noted in the reference cell for " + std::to_string(every ? (int)b.refs.size() : (int)dnp_part.refs.size()) +
+                                            " reference(s)" + (every ? "" : " (the others stay fitted)"), IssueSev::Info});
+        }
         if (opt.dnp == DnpMode::Ignore) b.dnp = false;
         // Supplier enrichment is opt-in, uses a verified exact-match response,
         // and fills blanks ONLY.  KiCad's library-qualified footprint is never
@@ -336,6 +396,18 @@ void bom_rebuild(BomPreview& p, const BomOptions2& opt) {
                 }
             } else if (!trim(r.cells[cq]).empty())
                 p.issues.push_back({b.line, "Quantity \"" + trim(r.cells[cq]) + "\" is not a number.", IssueSev::Warning});
+        }
+        if (!dnp_part.refs.empty()) {
+            // the quantity of a partly annotated line counts every listed reference (fitted + DNP)
+            if (b.qty_mismatch && b.qty == (int)(b.refs.size() + dnp_part.refs.size())) {
+                b.qty_mismatch = false; --p.qty_mismatches;
+                for (size_t k = p.issues.size(); k-- > 0;)
+                    if (p.issues[k].line == b.line && p.issues[k].msg.rfind("Quantity says", 0) == 0) { p.issues.erase(p.issues.begin() + (long)k); break; }
+            }
+            dnp_part.qty = -1;
+            p.lines.push_back(std::move(b));
+            p.lines.push_back(std::move(dnp_part));
+            continue;
         }
         p.lines.push_back(std::move(b));
     }
@@ -386,6 +458,11 @@ void bom_rebuild(BomPreview& p, const BomOptions2& opt) {
                 continue;
             }
             BomCompRow& c = p.by_comp[f->second];
+            if (c.dnp && b.dnp && c.pn == b.pn) {   // R27: DNP on two lines (repeated DNP line): nothing to place either way
+                if (dup.insert(key).second) p.issues.push_back({b.line, "Reference " + r + " is marked DNP on more than one line (lines " +
+                                                                         std::to_string(c.line) + " and " + std::to_string(b.line) + ").", IssueSev::Info});
+                continue;
+            }
             if (dup.insert(key).second) p.duplicate_refs.push_back(r);
             if (c.pn != b.pn || c.dnp != b.dnp) {
                 c.conflict = true;
@@ -576,7 +653,7 @@ bool bom_apply(const BomPreview& p, Project& prj, const BomOptions2& opt, BomRep
             c->dnp = true;
             c->number.clear();
             c->pn_src = DataSrc::Bom;
-            if (c->assigned_point >= 0) c->assigned_point = -1;
+            // R27: a DNP keeps its export layer: it is written as part "DNP" (placeholder), not left out
             continue;
         }
         c->bom_state = BomState::Listed;

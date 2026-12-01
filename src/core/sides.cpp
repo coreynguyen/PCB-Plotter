@@ -104,7 +104,7 @@ std::vector<SideIssue> validate_sides(const Project& p, const MfgSides& mfg) {
     for (auto& s : mfg.sides) {
         const std::string L = mfg_label(s);
         if (!seqs.insert(s.seq).second) err(L + ": duplicate sequence number.");
-        if (!phys.insert((int)s.physical).second) err(L + ": physical side mapped twice.");
+        if (!phys.insert((int)s.physical).second) warn(L + ": both programs place the " + side_name(s.physical) + " side (R26: allowed, check it is intended).");
         if (!files.insert(side_file_base(p, s)).second) err(L + ": file name collides with another side.");
         const int pi = side_point_index(p, s);
         if (pi < 0) { warn(L + ": export layer '" + s.point + "' not found."); continue; }
@@ -115,13 +115,14 @@ std::vector<SideIssue> validate_sides(const Project& p, const MfgSides& mfg) {
             if (c.feature != Feature::Component || c.assigned_point != pi) continue;
             (c.side == s.physical ? cnt : wrong)++;
         }
-        if (!cnt) warn(L + ": no components of the " + side_name(s.physical) + " side are assigned to '" + mp.name + "'.");
+        if (!cnt && !wrong) warn(L + ": no components are assigned to '" + mp.name + "'.");
+        (void)wrong;   // mixed layers are reported once by the layer check ("Top/bottom separation", a warning)
         int unassigned = 0;
         for (auto& c : p.comps)
             if (c.feature == Feature::Component && c.side == s.physical && c.assigned_point < 0 && !c.dnp) unassigned++;
         if (unassigned) warn(L + ": " + std::to_string(unassigned) + " " + side_name(s.physical) + " component(s) are not assigned to any process point.");
-        if (mp.machine.side != s.physical) warn(L + ": profile '" + mp.name + "' is set for the " + side_name(mp.machine.side) + " side (exported as " + side_name(s.physical) + ").");
-        if (s.physical == Side::Bottom && !mp.machine.flipped) warn(L + ": bottom side exported without mirroring - check the profile.");
+        // R26: s.physical follows the placements; a different Board side setting is only noted (see the layer's Information)
+        if (s.physical == Side::Bottom && !resolved_setup(p, pi).flipped) warn(L + ": bottom side exported without mirroring - check the profile.");
     }
     if (mfg.sides.size() == 2 && mfg.sides[0].point == mfg.sides[1].point && !mfg.sides[0].point.empty())
         warn("Both sides share process point '" + mfg.sides[0].point + "': origin / rotation / mirroring cannot differ per side. Use 'Separate profiles'.");
@@ -143,9 +144,11 @@ bool build_side_job(const Project& p, const MfgSide& s, MachineJob& out, std::st
     if (pi < 0) { err = mfg_label(s) + ": no process point."; return false; }
     Project q = p;                      // cheap enough at export; keeps machine_job untouched
     q.layers.clear();
-    for (auto& c : q.comps)
-        if (c.feature == Feature::Component && c.assigned_point == pi && c.side != s.physical) c.assigned_point = -1;
+    // R26 (user): every placement assigned to the layer is written. This used to drop the ones whose side differed
+    // from the layer's Board side setting -- a "Top SMT" layer holding the bottom parts produced an EMPTY program.
+    q.model.points[pi].machine = resolved_setup(p, pi);   // R26: auto side / flip as exported
     q.model.points[pi].machine.side = s.physical;
+    q.model.points[pi].machine.side_auto = false;           // keep exactly this resolution inside the copy
     if (!build_machine_job(q, pi, out, err)) { err = mfg_label(s) + ": " + err; return false; }
     out.bottom_side = s.physical == Side::Bottom;
     return true;
@@ -254,7 +257,8 @@ MfgSides link_sides(const Project& p, int link) {
         const ModelPoint& mp = p.model.points[mem[k]];
         MfgSide s;
         s.seq = k + 1;
-        s.physical = mp.machine.side;
+        s.physical = resolved_setup(p, mem[k]).side;   // R26: majority of its placements (auto) or as set by hand
+        (void)mp;
         s.point = mp.name;
         m.sides.push_back(s);
     }

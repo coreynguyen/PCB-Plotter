@@ -88,7 +88,7 @@ BomReview bom_review(const BomPreview& p, const std::set<std::string>& board, co
         if (i.sev == IssueSev::Error && starts(m, "references:")) c = ReviewCat::RefError;
         else if (starts(m, "Quantity says")) c = ReviewCat::QtyMismatch;
         else if (starts(m, "No part number")) c = ReviewCat::NoPartNumber;
-        else if (starts(m, "Reference ") && m.find("more than one line") != std::string::npos) {
+        else if (i.sev != IssueSev::Info && starts(m, "Reference ") && m.find("more than one line") != std::string::npos) {
             c = ReviewCat::Duplicate;
             ref = m.substr(10, m.find(' ', 10) - 10);
         } else if (i.sev == IssueSev::Info) c = ReviewCat::Info;
@@ -164,6 +164,20 @@ std::string bom_review_csv(const BomReview& r) {
             o += std::string(issue_sev_name(review_cat_sev(g.cat))) + "," + review_cat_key(g.cat) + "," + csvq(i.ref) + "," +
                  (i.line ? std::to_string(i.line) : std::string()) + "," + csvq(i.text) + "\r\n";
     return o;
+}
+
+// R26: the review as the project keeps it
+Project::BomImportLog bom_import_log(const BomReview& r, const std::string& report_text, const std::string& imported_at) {
+    Project::BomImportLog L;
+    L.source = r.source; L.job = r.job; L.imported_at = imported_at.empty() ? r.date : imported_at;
+    L.bom_lines = r.bom_lines; L.bom_refs = r.bom_refs; L.matched = r.matched;
+    for (auto& g : r.groups) {
+        const IssueSev s = review_cat_sev(g.cat);
+        const int sev = s == IssueSev::Error ? 2 : s == IssueSev::Warning ? 1 : 0;
+        for (auto& it : g.items) L.findings.push_back({review_cat_key(g.cat), review_cat_title(g.cat), sev, it.ref, it.line, it.text});
+    }
+    L.report = report_text;
+    return L;
 }
 
 } // namespace pcbp::io
