@@ -48,6 +48,15 @@ int main() {
         CHECK(nearest(p, g.at) == 0);
         CHECK(std::fabs(g.at.x - p.pads[0].pos.x) < 1e-6);
     }
+    {   // SOT-353 / SC-70-5: 3 + 2 leads, small body; the clamp used to turn the offset diagonal toward pin 2
+        Package p; p.name = "sot353";
+        for (int i = 0; i < 3; ++i) p.pads.push_back(pad(-0.95, 0.65 - 0.65 * i, 1.2, 0.4, i + 1));
+        p.pads.push_back(pad(0.95, -0.65, 1.2, 0.4, 4));
+        p.pads.push_back(pad(0.95, 0.65, 1.2, 0.4, 5));
+        const MarkerGeom g = marker_geom(p);
+        CHECK(nearest(p, g.at) == 0);
+        CHECK(std::fabs(g.at.y - p.pads[0].pos.y) < 1e-6 && g.at.x > p.pads[0].pos.x);
+    }
     {   // QFP-like corner pin 1 keeps the along-the-lead rule
         Package p; p.name = "qfp";
         for (int i = 0; i < 8; ++i) p.pads.push_back(pad(-3.4, 1.75 - 0.5 * i, 0.7, 0.25, i + 1));

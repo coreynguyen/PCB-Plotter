@@ -777,7 +777,11 @@ MarkerGeom marker_geom(const Package& p) {
             else if (ay > 1.8 * ax) off = {0, (u.y > 0 ? 1 : -1) * (ly / 2 + s * 1.6)};
             else { const double L = std::hypot(u.x, u.y); off = L > 1e-9 ? u * ((std::max(lx, ly) / 2 + s * 1.6) / L) : Vec2{}; }
             // never past the centroid on tiny parts
-            if (std::hypot(off.x, off.y) > 0.8 * std::hypot(u.x, u.y)) off = u * 0.5;
+            // (R27: an axis offset is shortened along its own axis; turning it into the diagonal put the dot between
+            // pins 1 and 2 on small SOT-353 / SC-70 parts)
+            if (off.y == 0 && off.x != 0) { const double c = 0.8 * ax; if (std::fabs(off.x) > c) off.x = off.x > 0 ? c : -c; }
+            else if (off.x == 0 && off.y != 0) { const double c = 0.8 * ay; if (std::fabs(off.y) > c) off.y = off.y > 0 ? c : -c; }
+            else if (std::hypot(off.x, off.y) > 0.8 * std::hypot(u.x, u.y)) off = u * 0.5;
             m.at = d.pos + off;
             // R27: the dot must read as pin 1: if another lead is nearer to it than pin 1, pull it back toward pin 1
             auto edge = [](const Pad& q, Vec2 v) {   // distance to the lead's rectangle (rotation ignored past 90-steps)

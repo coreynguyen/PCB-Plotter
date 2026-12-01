@@ -36,7 +36,8 @@ struct W {
 };
 
 // strings: 1 "R1", 2 "U5", 3 "RES0603", 4 "SOT23", 5 "1", 6 "2", 7 "3", 8 "SMD30_40", 9 "RES_DEV"
-static std::string make_fixture(uint32_t magic = 0x00140400) {
+// pin_extra: 17.4 (0x001409xx) pin records carry 4 more bytes before the position
+static std::string make_fixture(uint32_t magic = 0x00140400, bool pin_extra = false) {
     W w;
     w.b.assign(0x1200, '\0');
     w.at32(0, magic);
@@ -54,8 +55,10 @@ static std::string make_fixture(uint32_t magic = 0x00140400) {
     { size_t s = w.b.size(); w.hdr(0x06, 0, 0, 0x300); w.u32(0); w.u32(9); w.pad_to(s, 0x20); }
     // pins (0x0D): key, name, next, x, y, padstack, 0, 0, flags, rot
     auto pin = [&](uint32_t key, uint32_t name, int32_t x, int32_t y, uint32_t rot_md) {
-        size_t s = w.b.size(); w.hdr(0x0D, 0, 0, key); w.u32(name); w.u32(0); w.u32((uint32_t)x); w.u32((uint32_t)y);
-        w.u32(0x500); w.u32(0); w.u32(0); w.u32(2); w.u32(rot_md); w.pad_to(s, 0x2c);
+        size_t s = w.b.size(); w.hdr(0x0D, 0, 0, key); w.u32(name); w.u32(0);
+        if (pin_extra) w.u32(0x16d8);   // 17.4: unknown field, small non-zero value (read as x by a 17.2 layout)
+        w.u32((uint32_t)x); w.u32((uint32_t)y);
+        w.u32(0x500); w.u32(0); w.u32(0); w.u32(2); w.u32(rot_md); w.pad_to(s, pin_extra ? 0x30 : 0x2c);
     };
     pin(0x400, 5, -3000, 0, 0);       // R1 pin1 at -30 mil
     pin(0x401, 6, 3000, 0, 0);
@@ -85,9 +88,10 @@ static std::string make_fixture(uint32_t magic = 0x00140400) {
     // R1 at 90 deg: local pad 30x40 mil (w x h) -> absolute extent 40 x 30
     pad(0x600, 0x601, 0x200, 0x400, 98000, 45500, 102000, 48500);
     pad(0x601, 0, 0x200, 0x401, 98000, 51500, 102000, 54500);
-    pad(0x610, 0x611, 0x201, 0x410, 0, 0, 2000, 3000);
-    pad(0x611, 0x612, 0x201, 0x411, 0, 0, 2000, 3000);
-    pad(0x612, 0, 0x201, 0x412, 0, 0, 2000, 3000);
+    // U5 bottom at 180: pins mirrored then rotated -> (-23700,34500) (-16300,34500) (-20000,25500)
+    pad(0x610, 0x611, 0x201, 0x410, -24700, 33000, -22700, 36000);
+    pad(0x611, 0x612, 0x201, 0x411, -17300, 33000, -15300, 36000);
+    pad(0x612, 0, 0x201, 0x412, -21000, 24000, -19000, 27000);
     // board outline: shape class 1 / design outline owned by board (0x7000), 4 lines + 1 arc corner
     { size_t s = w.b.size(); w.hdr(0x28, 1, 0xEA, 0x700); w.u32(0); w.u32(0x7000); w.pad_to(s, 0x28); w.u32(0x701); w.pad_to(s, 0x48); }
     auto line = [&](uint8_t t, uint32_t key, uint32_t next, int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
@@ -143,6 +147,28 @@ static void test_synthetic() {
         CHECK(near(xmax, 25.4, 0.01) && near(ymax, 25.4, 0.01));
         CHECK(p.board_frame[0].size() > 6);   // arc segmented
     }
+}
+
+// R27: Allegro 17.4 database (magic 0x00140902: non-zero build byte, shifted pin record) imports with the same geometry
+static void test_v174() {
+    const std::string data = make_fixture(0x00140902, true);
+    CHECK(io::sniff_allegro_brd("x.brd", std::string(data.data(), 64)) >= 90);
+    Project p; io::CadImportOptions o; io::CadImportResult r; std::string err;
+    CHECKM(io::import_allegro_brd_data(data, p, o, r, err), err);
+    const Component* r1 = p.find_ref("R1");
+    CHECK(r1 && p.comps.size() == 2);
+    if (r1) {
+        const Package* pk = p.package_of(*r1);
+        CHECK(pk && pk->pads.size() == 2);
+        if (pk && pk->pads.size() == 2) { CHECK(near(pk->pads[0].pos.x, -0.762) && near(pk->pads[0].pos.y, 0)); CHECK(pk->pads[0].pin == 1); }
+    }
+    bool unconfirmed = false;
+    for (auto& w : r.warnings) unconfirmed |= w.find("not confirmed") != std::string::npos;
+    CHECK(!unconfirmed);
+    // the 17.2 layout stays 17.2
+    Project q; io::CadImportResult rq;
+    CHECKM(io::import_allegro_brd_data(make_fixture(), q, o, rq, err), err);
+    for (auto& w : rq.warnings) CHECKM(w.find("not confirmed") == std::string::npos, w);
 }
 
 static void test_failures() {
@@ -218,6 +244,7 @@ static void test_sample() {
 
 int main() {
     test_synthetic();
+    test_v174();
     test_failures();
     test_sample();
     std::printf("test_allegro_brd: %d passed, %d failed\n", g_pass, g_fail);
