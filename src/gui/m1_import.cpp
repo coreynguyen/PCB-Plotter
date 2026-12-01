@@ -5,7 +5,11 @@
 // automatically, so the wizard starts on mapped columns.
 #include "../app/app.h"
 #include "../core/fileio.h"
+#include "../core/job_archive.h"
+#include "../core/sheet.h"
 #include "../io/m1_bom.h"
+#include "../io/xlsx.h"
+#include <ctime>
 #include "../platform/m1_odbc.h"
 #include "../ui/form.h"
 #include "gapp.h"
@@ -115,9 +119,35 @@ bool dlg_import_bom_m1(HWND owner, Doc& d) {
         tsv = io::m1_rows_to_tsv(r.headers, r.rows);
         gui::toast((std::to_string(r.rows.size()) + " BOM rows fetched from M1 for job " + jobid).c_str(), gui::ToastKind::Info, 3.f);
     }
+    std::string dump = tsv;   // R27: the raw fetch goes to Files > BOM once the import is done
     gui::set_import_source(std::move(tsv), 0);
     const bool ok = dlg_import_bom(owner, d, L"M1 job " + W(jobid));
-    if (ok) d.changed(ui::CH_ALL);
+    if (ok) {
+        sheet::Workbook wb;
+        wb.sheets.emplace_back();
+        wb.sheets[0].name = "M1 job " + jobid;
+        if (wb.sheets[0].name.size() > 31) wb.sheets[0].name.resize(31);   // Excel sheet-name limit
+        wb.sheets[0].rows = sheet::parse_delimited(dump, '\t', 0);
+        wb.sheets[0].trim_trailing();
+        char tb[32]; std::time_t now = std::time(nullptr); std::strftime(tb, sizeof tb, "%Y-%m-%d %H%M", std::localtime(&now));
+        Project::PendingDocument pd;
+        pd.path = std::string(io::jobzip::category_folder(io::jobzip::Category::Bom)) + "/" +
+                  io::jobzip::sanitize_file_name("M1 job " + jobid + " " + tb) + ".xlsx";
+        pd.data = io::xlsx_write(sheet::from_legacy(wb));
+        pd.tags = {"M1"};
+        pd.note = "Raw M1 job-material fetch for job " + jobid + " (" + tb + "), as imported";
+        d.prj.pending_documents.push_back(std::move(pd));
+        if (!d.prj.path.empty()) {   // a saved project: straight into its archive
+            std::string err; int n = 0;
+            if (io::jobzip::flush_pending_documents(d.prj, io::jobzip::project_archive_path(d.prj, d.prj.path), err, &n))
+                gui::toast("M1 BOM saved to Files > BOM", gui::ToastKind::Success, 3.f);
+            else
+                gui::toast("M1 BOM kept for the job archive (written on Save): " + err, gui::ToastKind::Warning, 6.f);
+        } else {
+            gui::toast("M1 BOM goes to Files > BOM when the project is saved", gui::ToastKind::Info, 4.f);
+        }
+        d.changed(ui::CH_ALL);
+    }
     return ok;
 }
 

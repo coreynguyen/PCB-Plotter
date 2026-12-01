@@ -752,10 +752,26 @@ MarkerGeom marker_geom(const Package& p) {
             const double lx = std::fabs(std::cos(deg2rad(d.rot))) * d.w + std::fabs(std::sin(deg2rad(d.rot))) * d.h;
             const double ly = std::fabs(std::sin(deg2rad(d.rot))) * d.w + std::fabs(std::cos(deg2rad(d.rot))) * d.h;
             Vec2 off;
+            // R27 (Allegro SOT-223 / 6-pad crystal): the row pin 1 sits in decides first. Other leads on pin 1's
+            // horizontal line -> the dot goes vertically toward the body; on its vertical line -> horizontally.
+            // Near-square leads used to fall through to the diagonal and the dot landed between pins 1 and 2.
+            const double rt = 0.25 * std::max(0.05, std::min(lx, ly));
+            // the row is given by pin 1's nearest aligned neighbour (pitch), not by any lead on the same line
+            // (a 2-row part has the opposite row's lead on pin 1's vertical too)
+            double nh = 1e300, nv = 1e300;
+            for (size_t j = 0; j < p.pads.size(); ++j) {
+                if ((int)j == i1) continue;
+                const Vec2 q = p.pads[j].pos - d.pos;
+                if (std::fabs(q.y) < rt && std::fabs(q.x) > rt) nh = std::min(nh, std::fabs(q.x));
+                if (std::fabs(q.x) < rt && std::fabs(q.y) > rt) nv = std::min(nv, std::fabs(q.y));
+            }
+            const bool row_h = nh < 1e300 && nh < 0.8 * nv, row_v = nv < 1e300 && nv < 0.8 * nh;
+            if (row_h && !row_v && ay > 1e-9) off = {0, (u.y > 0 ? 1 : -1) * (ly / 2 + s * 1.6)};
+            else if (row_v && !row_h && ax > 1e-9) off = {(u.x > 0 ? 1 : -1) * (lx / 2 + s * 1.6), 0};
             // R13 (P1-05, U10 QFP corner pin): an elongated lead points at the body along its long axis, so the
             // marker goes just past its inner end on that axis. Only round / square leads (BGA, LGA) use the
             // pattern-centroid direction (corner pins of a QFP used to get a diagonal dot "in the middle of nowhere").
-            if (lx > 1.5 * ly && ax > 1e-9) off = {(u.x > 0 ? 1 : -1) * (lx / 2 + s * 1.6), 0};
+            else if (lx > 1.5 * ly && ax > 1e-9) off = {(u.x > 0 ? 1 : -1) * (lx / 2 + s * 1.6), 0};
             else if (ly > 1.5 * lx && ay > 1e-9) off = {0, (u.y > 0 ? 1 : -1) * (ly / 2 + s * 1.6)};
             else if (ax > 1.8 * ay) off = {(u.x > 0 ? 1 : -1) * (lx / 2 + s * 1.6), 0};
             else if (ay > 1.8 * ax) off = {0, (u.y > 0 ? 1 : -1) * (ly / 2 + s * 1.6)};
@@ -763,6 +779,21 @@ MarkerGeom marker_geom(const Package& p) {
             // never past the centroid on tiny parts
             if (std::hypot(off.x, off.y) > 0.8 * std::hypot(u.x, u.y)) off = u * 0.5;
             m.at = d.pos + off;
+            // R27: the dot must read as pin 1: if another lead is nearer to it than pin 1, pull it back toward pin 1
+            auto edge = [](const Pad& q, Vec2 v) {   // distance to the lead's rectangle (rotation ignored past 90-steps)
+                const double hw = 0.5 * (std::fabs(std::cos(deg2rad(q.rot))) * q.w + std::fabs(std::sin(deg2rad(q.rot))) * q.h);
+                const double hh = 0.5 * (std::fabs(std::sin(deg2rad(q.rot))) * q.w + std::fabs(std::cos(deg2rad(q.rot))) * q.h);
+                const double dx = std::max(0.0, std::fabs(v.x - q.pos.x) - hw), dy = std::max(0.0, std::fabs(v.y - q.pos.y) - hh);
+                return std::hypot(dx, dy);
+            };
+            for (int it = 0; it < 8; ++it) {
+                const double d1 = edge(d, m.at);
+                bool other = false;
+                for (size_t j = 0; j < p.pads.size() && !other; ++j)
+                    if ((int)j != i1 && edge(p.pads[j], m.at) < d1 - 1e-6) other = true;
+                if (!other) break;
+                m.at = d.pos + (m.at - d.pos) * 0.7;
+            }
         }
     }
     Vec2 dv = (i1 >= 0 ? p.pads[i1].pos : m.at) - c;

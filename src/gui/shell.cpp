@@ -8,6 +8,7 @@
 //   [view tabs: Plotter | Gerber | Visual Aid | Machine | Notes | ... ]
 //   [status bar: message | view status | coords | units              ]
 // ============================================================================
+#include "../core/job_archive.h"
 #include "../core/autosave.h"
 #include "../platform/crash.h"
 #include <thread>
@@ -699,6 +700,14 @@ bool save_document(const DocPtr& d, bool save_as) {
     d->prj.info.modified = ts;
     std::string err;
     bool ok = false;
+    if (!d->prj.pending_documents.empty()) {   // R27: queued job-archive files (raw M1 BOM...) land next to the project first
+        int n = 0;
+        if (io::jobzip::flush_pending_documents(d->prj, io::jobzip::project_archive_path(d->prj, path), err, &n))
+            toast(std::to_string(n) + " file(s) added to the job archive (Files)", ToastKind::Success, 3.f);
+        else
+            toast("Job archive not updated (" + err + "); the files stay queued for the next Save", ToastKind::Warning, 8.f);
+        err.clear();
+    }
     {
         auto snap = std::make_shared<Project>(d->prj);   // workers never see the live project
         const std::string fname = path.substr(path.find_last_of("\\/") + 1);

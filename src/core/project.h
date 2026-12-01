@@ -459,6 +459,15 @@ struct Project {
     std::vector<std::string> revision_notes;
     std::vector<SelectionSet> selection_sets;   // named selection sets (UI, saved)
     std::vector<DocumentRef> documents;         // R19b job-archive index (Files tab)
+    // R27: files waiting for the job archive (e.g. the raw M1 BOM dump of an import). Not saved in the .pcbp:
+    // written into "<archive>" right away when the project has a path, otherwise by the first Save.
+    struct PendingDocument {
+        std::string path;                       // archive name ("BOM/M1 job 123 2026-12-01 0845.xlsx")
+        std::vector<uint8_t> data;
+        std::vector<std::string> tags;
+        std::string note;
+    };
+    std::vector<PendingDocument> pending_documents;
     std::string documents_archive;              // R19b: re-linked archive path (empty = "<Project Name>.zip" next to the .pcbp)
     MfgSides mfg;                       // production side order + per-side profile mapping
     std::string path;                   // file this project was loaded from / saved to

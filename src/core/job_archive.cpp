@@ -1354,4 +1354,38 @@ int fill_hashes(std::vector<DocumentRef>& idx, const Zip& z, const std::map<std:
     return n;
 }
 
+// ---- R27 pending documents -----------------------------------------------------------------------------------
+std::string project_archive_path(const Project& p, const std::string& pcbp_path) {
+    if (pcbp_path.empty()) return {};
+    if (!p.documents_archive.empty()) {
+        auto up = [](const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); };
+        std::filesystem::path a = up(p.documents_archive);
+        if (a.is_relative()) a = up(pcbp_path).parent_path() / a;
+        const std::u8string r = a.lexically_normal().u8string();
+        return std::string(r.begin(), r.end());
+    }
+    return archive_path_for(pcbp_path, p.info.name);
+}
+
+bool flush_pending_documents(Project& p, const std::string& zip_path, std::string& err, int* written) {
+    if (written) *written = 0;
+    if (p.pending_documents.empty()) return true;
+    if (zip_path.empty()) { err = "the project has no file yet"; return false; }
+    Edit e;
+    for (auto& d : p.pending_documents) e.add.push_back({d.path, d.data, {}});
+    if (!rewrite(zip_path, e, err)) return false;
+    Zip z;
+    if (!z.open_file(zip_path, err)) return false;
+    sync_index(p.documents, z);
+    for (auto& d : p.pending_documents)
+        if (DocumentRef* r = index_find(p.documents, d.path)) {
+            for (auto& t : d.tags) if (std::find(r->tags.begin(), r->tags.end(), t) == r->tags.end()) r->tags.push_back(t);
+            if (!d.note.empty()) r->note = d.note;
+        }
+    if (written) *written = (int)p.pending_documents.size();
+    p.pending_documents.clear();
+    p.dirty = true;
+    return true;
+}
+
 } // namespace pcbp::io::jobzip
