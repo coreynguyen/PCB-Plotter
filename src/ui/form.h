@@ -119,6 +119,8 @@ public:
     std::string popup_id() const;
     bool done() const { return done_; }
     void run_pending();                // executes queued callbacks between frames
+    // R27: keyboard focus in this single-line field when the dialog opens; Enter in it = OK
+    Form& focus(const char* key) { focus_key_ = key; focus_done_ = false; return *this; }
 
 private:
     friend struct FormAccess;
@@ -130,6 +132,8 @@ private:
     bool two_col_ = false, cancel_ = true;
     bool extras_right_ = false;
     std::wstring ok_text_ = L"OK", cancel_text_ = L"Cancel";
+    std::string focus_key_;
+    bool focus_done_ = true, enter_in_focus_ = false;
     std::vector<Field> fields_;
     std::vector<std::pair<std::wstring, std::function<bool(Form&)>>> extra_;
     std::function<bool(Form&, std::wstring&)> validate_;

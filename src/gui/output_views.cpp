@@ -30,6 +30,7 @@
 #include "../ui/theme.h"
 #include "imgui_internal.h"
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1779,6 +1780,15 @@ private:
     MachineJob job_;
     std::string job_err_;
     uint64_t job_gen_ = 0;
+    // R27: the export review (full preflight: checks + side jobs, both sides of a pair) ran twice per frame;
+    // it is now rebuilt only when the project data or the point changes
+    std::vector<ExportIssue> val_;
+    uint64_t val_gen_ = 0;
+    int val_key_ = INT_MIN;
+    const std::vector<ExportIssue>& validation(const Project& p, int key) {
+        if (val_gen_ != doc->data_gen || val_key_ != key) { val_ = app::export_validation(p, key); val_gen_ = doc->data_gen; val_key_ = key; }
+        return val_;
+    }
     int job_point_ = -2;
     std::string job_buf_;
     bool adv_open_ = false;
@@ -2802,7 +2812,7 @@ void MachineView::draw_validation(float width) {
     if (!doc) return;
     Project& p = doc->prj;
     const bool all = point() >= 0 && link_sides(p, p.model.points[point()].link).configured;   // R18d: linked pair
-    const auto iss = app::export_validation(p, all ? -point() - 1 : point());
+    const auto& iss = validation(p, all ? -point() - 1 : point());
     int ne = 0, nw = 0, ni = 0;
     for (auto& i : iss) (i.sev == ExportIssue::Error ? ne : i.sev == ExportIssue::Warning ? nw : ni)++;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.panel);
@@ -3010,7 +3020,7 @@ void MachineView::draw_programming(ImVec2 size) {
     dl->AddRectFilled(bp, ImVec2(bp.x + size.x, bp.y + bar_h), t.panel);
     dl->AddLine(bp, ImVec2(bp.x + size.x, bp.y), t.border, S(1.5f));
     Exporter* ex = m->has_machine ? machine_exporter(m->machine.exporter_id) : nullptr;
-    const auto iss = app::export_validation(p, all ? -point() - 1 : point());
+    const auto& iss = validation(p, all ? -point() - 1 : point());
     int ne = 0;
     for (auto& i : iss) ne += i.sev == ExportIssue::Error;
     DocPtr d = doc;

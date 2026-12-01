@@ -88,7 +88,7 @@ BomReview bom_review(const BomPreview& p, const std::set<std::string>& board, co
         if (i.sev == IssueSev::Error && starts(m, "references:")) c = ReviewCat::RefError;
         else if (starts(m, "Quantity says")) c = ReviewCat::QtyMismatch;
         else if (starts(m, "No part number")) c = ReviewCat::NoPartNumber;
-        else if (starts(m, "Reference ") && m.find("more than one line") != std::string::npos) {
+        else if (i.sev != IssueSev::Info && starts(m, "Reference ") && m.find("more than one line") != std::string::npos) {
             c = ReviewCat::Duplicate;
             ref = m.substr(10, m.find(' ', 10) - 10);
         } else if (i.sev == IssueSev::Info) c = ReviewCat::Info;

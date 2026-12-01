@@ -51,6 +51,7 @@ bool dlg_import_bom_m1(HWND owner, Doc& d) {
     f.icon((int)Icon::ImportBom).header(L"Import BOM from M1 by Job ID")
         .subtitle(L"Reads the job's material list (read-only) and opens the BOM wizard with the M1 BOM profile.");
     f.text("job", L"Job ID", job).tip(L"For example 123456-01-01");
+    f.focus("job");   // R27: type the Job ID straight away; Enter fetches
     f.separator();
     // R26: once the connection is set up it folds to one line (server / database / sign-in); it opens again when
     // something is missing or the last fetch failed

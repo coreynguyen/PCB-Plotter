@@ -400,7 +400,12 @@ void Form::draw_imgui() {
             break;
         case Field::Type::Text: case Field::Type::Number:
             lbl(); ImGui::SameLine(ctl_rel);
+            if (!focus_done_ && f.key == focus_key_) { ImGui::SetKeyboardFocusHere(); focus_done_ = true; }   // R27
             if (edit_text(f, false, ctl_w, 0)) changed.push_back(f.key);
+            if (!focus_key_.empty() && f.key == focus_key_ && ImGui::IsItemActive() &&
+                (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) enter_in_focus_ = true;
+            if (!focus_key_.empty() && f.key == focus_key_ && ImGui::IsItemDeactivated() &&
+                (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) enter_in_focus_ = true;
             break;
         case Field::Type::Multiline:
             if (!f.label.empty()) { ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim); ImGui::TextUnformatted(U(f.label).c_str()); ImGui::PopStyleColor(); }
@@ -578,7 +583,8 @@ void Form::draw_imgui() {
         const bool enter = (focused && !nav_other && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Enter, false)) ||
                            (focused && !nav_other && ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
         if (enter && default_cancel_ && cancel_) { result_ = false; done_ = true; }   // R21: Cancel is the default action
-        else if (enter) ok_pressed = true;
+        else if (enter || enter_in_focus_) ok_pressed = true;
+        enter_in_focus_ = false;
     }
     if (ok_pressed) {
         pending_.push_back([this]() {
