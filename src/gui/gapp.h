@@ -132,6 +132,14 @@ float anim(const char* key, float target, float speed = 14.f);
 float pulse(float period = 1.2f);                           // 0..1..0 sine
 void flash(ImGuiID key);                                    // start a highlight for key (e.g. a changed row)
 float flash_amount(ImGuiID key, float secs = 0.9f);         // 1 -> 0 over secs since flash(); 0 when idle
+// R28: loading placeholder ("skeleton"): a rounded bar in the panel colour with a soft highlight sweeping left to
+// right (the shimmer of mobile apps while a list loads). Keeps the UI redrawing while drawn.
+void skeleton_bar(ImDrawList* dl, ImVec2 a, ImVec2 b, float rounding = -1.f);
+// `rows` skeleton text lines of varying width at the cursor, `width` wide; advances the cursor
+void skeleton_lines(int rows, float width);
+// R28: slow-work trace for the Performance overlay (F12): operations over 15 ms, newest first
+void perf_slow(const char* what, double ms);
+double clock_s();                                            // R28: seconds, steady high-resolution clock
 ImU32 col_lerp(ImU32 a, ImU32 b, float t);
 ImU32 col_alpha(ImU32 c, float a);                          // replace alpha (0..1)
 

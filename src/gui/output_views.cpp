@@ -30,6 +30,8 @@
 #include "../ui/theme.h"
 #include "imgui_internal.h"
 #include <algorithm>
+#include <chrono>
+#include <future>
 #include <climits>
 #include <cmath>
 #include <cstdio>
@@ -1782,13 +1784,38 @@ private:
     uint64_t job_gen_ = 0;
     // R27: the export review (full preflight: checks + side jobs, both sides of a pair) ran twice per frame;
     // it is now rebuilt only when the project data or the point changes
+    // R28: ...and it runs on a worker on a snapshot of the project: switching layers never waits for it.
+    // val_ is the last finished review; val_ready() says whether it is the one for the current data + layer
+    // (otherwise the panel shows a loading skeleton and Generate validates synchronously as before).
     std::vector<ExportIssue> val_;
     uint64_t val_gen_ = 0;
     int val_key_ = INT_MIN;
+    struct ValJob { std::future<std::vector<ExportIssue>> fut; uint64_t gen = 0; int key = INT_MIN; double t0 = 0; };
+    std::unique_ptr<ValJob> val_job_;
+    std::vector<std::unique_ptr<ValJob>> val_retired_;   // outdated runs: dropped once finished (a future's destructor would block)
     const std::vector<ExportIssue>& validation(const Project& p, int key) {
-        if (val_gen_ != doc->data_gen || val_key_ != key) { val_ = app::export_validation(p, key); val_gen_ = doc->data_gen; val_key_ = key; }
+        val_retired_.erase(std::remove_if(val_retired_.begin(), val_retired_.end(), [](const std::unique_ptr<ValJob>& j) {
+            return j->fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }), val_retired_.end());
+        if (val_job_ && val_job_->fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            val_ = val_job_->fut.get(); val_gen_ = val_job_->gen; val_key_ = val_job_->key;
+            perf_slow("export review (worker)", (clock_s() - val_job_->t0) * 1000.0);
+            val_job_.reset();
+            request_redraw(2);
+        }
+        const bool fresh = val_gen_ == doc->data_gen && val_key_ == key;
+        if (!fresh && !(val_job_ && val_job_->gen == doc->data_gen && val_job_->key == key)) {
+            if (val_job_) val_retired_.push_back(std::move(val_job_));   // outdated: let it finish on its own
+            const double t0 = clock_s();
+            auto snap = std::make_shared<const Project>(p);   // workers never see the live project
+            perf_slow("export review snapshot", (clock_s() - t0) * 1000.0);
+            val_job_ = std::make_unique<ValJob>();
+            val_job_->gen = doc->data_gen; val_job_->key = key; val_job_->t0 = clock_s();
+            val_job_->fut = std::async(std::launch::async, [snap, key]() { return app::export_validation(*snap, key); });
+        }
+        if (val_job_) request_redraw(2);   // poll until it lands
         return val_;
     }
+    bool val_ready(int key) const { return val_gen_ == doc->data_gen && val_key_ == key; }
     int job_point_ = -2;
     std::string job_buf_;
     bool adv_open_ = false;
@@ -2149,7 +2176,9 @@ void MachineView::ensure_job() {
     const ModelPoint* m = mp();
     if (!m) { job_err_ = "No process point selected."; return; }
     if (!m->has_machine) { job_err_ = "This process point has no machine interface."; return; }
+    const double t0 = clock_s();
     if (!build_machine_job(doc->prj, point(), job_, job_err_) && job_err_.empty()) job_err_ = "Nothing to program.";
+    perf_slow("export: machine job", (clock_s() - t0) * 1000.0);
 }
 
 // --- export page: process point cards ----------------------------------------
@@ -2498,7 +2527,9 @@ void MachineView::refresh_readiness() {
     std::set<std::string> pns;
     for (auto& c : doc->prj.comps)
         if (c.feature == Feature::Component && c.assigned_point == pt) pns.insert(c.number.empty() ? c.package : c.number);
+    const double t0 = clock_s();
     rd_ok_ = tooling_readiness(doc, &pns, rd_);
+    perf_slow("export: tooling readiness", (clock_s() - t0) * 1000.0);
 }
 
 void MachineView::draw_readiness(float width) {
@@ -2828,7 +2859,11 @@ void MachineView::draw_validation(float width) {
     if (!doc) return;
     Project& p = doc->prj;
     const bool all = point() >= 0 && link_sides(p, p.model.points[point()].link).configured;   // R18d: linked pair
-    const auto& iss = validation(p, all ? -point() - 1 : point());
+    const int vkey = all ? -point() - 1 : point();
+    const auto& iss_live = validation(p, vkey);
+    const bool loading = !val_ready(vkey);   // R28: the worker is still checking this layer
+    static const std::vector<ExportIssue> kNone;
+    const auto& iss = loading ? kNone : iss_live;
     int ne = 0, nw = 0, ni = 0;
     for (auto& i : iss) (i.sev == ExportIssue::Error ? ne : i.sev == ExportIssue::Warning ? nw : ni)++;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.panel);
@@ -2846,6 +2881,16 @@ void MachineView::draw_validation(float width) {
     ImGui::SameLine(0, S(8));
     // REVIEW_V16 §13: the list appears once Validate or Generate was requested for this layer (then stays live)
     const bool checked = validated_point_ == point();
+    if (checked && loading) {   // R28: skeleton while the worker checks; the rest of the page stays live
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.text_faint), "checking...");
+        ImGui::Dummy(ImVec2(0, S(4)));
+        skeleton_lines(4, width);
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+        ImGui::Dummy(ImVec2(0, S(6)));
+        return;
+    }
     if (!checked) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.text_faint), "not checked yet");
     else if (!ne && !nw) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.ok), "Ready%s", ni ? (" (" + std::to_string(ni) + " note(s))").c_str() : "");
     else if (ne) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.error), "%d error(s) - review before generating%s", ne, nw ? (", " + std::to_string(nw) + " warning(s)").c_str() : "");
@@ -3038,7 +3083,7 @@ void MachineView::draw_programming(ImVec2 size) {
     Exporter* ex = m->has_machine ? machine_exporter(m->machine.exporter_id) : nullptr;
     const auto& iss = validation(p, all ? -point() - 1 : point());
     int ne = 0;
-    for (auto& i : iss) ne += i.sev == ExportIssue::Error;
+    if (val_ready(all ? -point() - 1 : point())) for (auto& i : iss) ne += i.sev == ExportIssue::Error;
     DocPtr d = doc;
     const float bh = S(40), by = bp.y + (bar_h - bh) * 0.5f;
     const bool have_prog = last_.point == point() && last_.ok && file_exists(last_.path);
@@ -3151,7 +3196,9 @@ void MachineView::draw_machine_view(ImVec2 size) {
     if (doc->prj.comps.size() != angle_err_.size()) angle_err_.clear();
     cv_.set_grid(app::settings().grid_visible, app::settings().grid_mm);
     ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const double tcv = clock_s();
     cv_.draw("##machcv", size);
+    perf_slow("export: machine view paint", (clock_s() - tcv) * 1000.0);
     // floating tool bar (top-right)
     {
         const GTheme& t = th();
