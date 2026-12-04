@@ -30,6 +30,9 @@ struct Ipc356Options {
     // frame (core/footprint_canon). false = pre-R26 behaviour: package in board orientation, rot 0.
     bool normalise_rotation = true;
     double default_pad_mm = 0.5;        // when no size field
+    // R28: the standard's R field is counter-clockwise. Some writers use clockwise and say so in a "C" comment
+    // ("Rotation is clockwise"): 0 = auto (CCW unless a comment says clockwise), 1 = CCW, 2 = CW.
+    int rotation_dir = 0;
 };
 
 struct Ipc356Pin {

@@ -147,6 +147,24 @@ int main() {
         const Component* u1 = p.find_ref("U1");
         CHECK(u1 && std::fabs(std::remainder(u1->rot - 30, 360.0)) < 0.02 && u1->pin1_set);
         for (auto& kv : p.packages) CHECK(!pkg_axis_info(kv.second).off_axis);
+        // R28: a writer that says its rotations are clockwise: the same parts, angles written negated
+        {
+            std::string g = "C  Rotation is clockwise.\nP  UNITS CUST 1\n";
+            for (auto& b : place(soic8(), {60, 20}, 30, Side::Top))
+                g += rec("U1", std::to_string(b.pin).c_str(), b.pos.x, b.pos.y, b.w, b.h, (int)std::lround(norm_deg(-b.rot)));
+            g += "999\n";
+            Project pc; io::Ipc356Result rc;
+            CHECK(io::import_ipc356_text(g, pc, {}, rc, err));
+            const Component* uc = pc.find_ref("U1");
+            CHECK(uc && std::fabs(std::remainder(uc->rot - 30, 360.0)) < 0.02 && pc.packages.begin()->second.pads.size() == 8);
+            bool said = false; for (auto& w : rc.warnings) said |= w.find("clockwise") != std::string::npos;
+            CHECK(said);
+            Project pf; io::Ipc356Options fo; fo.rotation_dir = 1;   // forced CCW: the comment is ignored
+            CHECK(io::import_ipc356_text(g, pf, fo, rc, err));
+            CHECK(std::fabs(std::remainder(pf.find_ref("U1")->rot - 30, 360.0)) > 1);
+            Project pa; std::string h = "C  Rotation is counter-clockwise\n" + g.substr(g.find('\n') + 1);   // "counter-clockwise" stays CCW
+            CHECK(io::import_ipc356_text(h, pa, {}, rc, err) && std::fabs(std::remainder(pa.find_ref("U1")->rot - 30, 360.0)) > 1);
+        }
         // legacy behaviour still available
         Project q; io::Ipc356Options o; o.normalise_rotation = false;
         CHECK(io::import_ipc356_text(f, q, o, r, err) && q.find_ref("R2")->rot == 0 && r.packages == 5);
