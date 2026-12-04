@@ -42,6 +42,7 @@
 #include "../core/package_edit.h"
 #include "../core/plot_align.h"
 #include "../core/package_resolve.h"   // R16b
+#include "../core/placement_verify.h"  // R29
 #include "pkg_wizard.h"
 #include "../io/archive.h"
 #include "../io/digitize.h"
@@ -454,7 +455,7 @@ void build_d2d(std::vector<D2DRun>& runs, const gb::Layer& L, const std::vector<
 // ---------------------------------------------------------------------------
 namespace { bool outline_elem(const gb::Object& o); }   // R17b (outline tools section)
 enum class Tool { Select, Digitize, Query, Measure, Clearance, RelOrigin, Add, Remove, DeleteComp, AlignSrc, AlignDst, CropIn, CropOut, Frame, ZoomRect, AlignView,
-                  PlotAlign, FrameSel, PitchPick, Detect, PkgWizard };   // R14, R16b, R22b (Detect = repeated circuits)
+                  PlotAlign, FrameSel, PitchPick, Detect, PkgWizard, Verify };   // R14, R16b, R22b (Detect = repeated circuits)
 
 const char* tool_hint(Tool t) {
     switch (t) {
@@ -478,6 +479,7 @@ const char* tool_hint(Tool t) {
     case Tool::FrameSel: return "Outline: Add = click / box line, arc and region elements (Ctrl removes); Draw = pick two corners, drag the corner handles (snapped, Alt = no snap). Right-click, Enter or Confirm, then choose Board or Circuit.";
     case Tool::PitchPick: return "Panel pitch: box features on the reference circuit, Enter; box the same features on the circuit one across and one up, Enter; then the counts.";
     case Tool::Detect: return "Detect repeated circuits: box a distinctive group of pads / elements on the reference circuit, Enter; review the candidates, Confirm.";
+    case Tool::Verify: return "Verify Placements: every placement is looked for on the Gerber pads. Click a row (or a marker) to see it; Snap moves it onto its pads; Box by hand: drag a box around the right pads.";
     case Tool::PkgWizard: return "Assign Packages from Gerber: box the pads at the marked placement (Ctrl+drag removes), then right-click / Enter / Build: the package is assigned to every placement using it and the next one is shown.";
     }
     return "";
@@ -492,6 +494,7 @@ Icon tool_icon(Tool t) {
     case Tool::Frame: return Icon::Board; case Tool::ZoomRect: return Icon::ZoomRect; case Tool::AlignView: return Icon::VerifyAngle;
     case Tool::PlotAlign: return Icon::Link; case Tool::FrameSel: return Icon::Board; case Tool::PitchPick: return Icon::AllImages; case Tool::Detect: return Icon::Wand;
     case Tool::PkgWizard: return Icon::PackageEditor;
+    case Tool::Verify: return Icon::Check;
     }
     return Icon::Question;
 }
@@ -824,7 +827,7 @@ private:
     Vec2 align_s1_{}, align_d1_{};
     // ---- R14: plot <-> Gerber alignment (specs/PANELIZE.md §1), frames from Gerber, panel tools
     bool show_all_plot_ = false;          // Gerber tab: show plot elements not built from Gerber
-    bool plot_visible(const Component& c) const { return c.from_gerber || show_all_plot_ || tool_ == Tool::PlotAlign || tool_ == Tool::PkgWizard; }
+    bool plot_visible(const Component& c) const { return c.from_gerber || show_all_plot_ || tool_ == Tool::PlotAlign || tool_ == Tool::PkgWizard || tool_ == Tool::Verify; }
     // R17a (REVIEW_V16 §1): pick a placement -> box its pads -> ghost preview -> Apply (core/plot_align.h)
     struct PlotAlignState {
         int ref = -1, image = 0;          // placement being referenced (index into comps) + panel instance
@@ -911,6 +914,32 @@ private:
     void wz_build();
     void draw_wz_overlay(ImDrawList* dl);
     void draw_wz_card();
+    // ---- R29: Verify Placements (core/placement_verify.h) ----
+    struct VerifyUi {
+        VerifyReport rep;
+        bool ran = false;
+        std::vector<Pad> pads[2];         // Gerber pads, top / bottom (world)
+        std::string layers;               // layer names used
+        VoteAlignment vote;               // last auto-align result
+        VerifyOptions opt;
+        int filter = -1;                  // -1 needs attention, 0..5 status, 6 all, 7 alternate, 8 unclaimed
+        int sel = -1;                     // result index
+        int sel_un = -1;                  // unclaimed group index
+        bool box_mode = false;            // drag = box the right pads for the selected placement
+        float accept_mm = 0.15f;
+        std::set<int> snapped;            // comps snapped this session (report column)
+        ImVec2 card_off{0, 0};
+    } vf_;
+    void enter_verify();
+    void vf_run(bool keep_sel = true);
+    void vf_auto_align();
+    void vf_snap(const std::vector<int>& rows, const char* what);
+    void vf_rect(const BBox& w);
+    void vf_export();
+    void vf_focus(int row);
+    bool vf_row_visible(int i) const;
+    void draw_vf_card();
+    void draw_vf_overlay(ImDrawList* dl);
     void test_r16b();
 };
 
@@ -1679,6 +1708,16 @@ void GerberWorkspace::click(Vec2 w, int mods) {
         refresh();
         return;
     }
+    case Tool::Verify: {   // R29: click a marker = select its row
+        int best = -1; double bd = std::max(tol, 1.0);
+        for (size_t i = 0; i < vf_.rep.results.size(); ++i) {
+            if (!vf_row_visible((int)i)) continue;
+            const VerifyResult& r = vf_.rep.results[i];
+            for (Vec2 q : {r.expected, r.found}) { const double d = dist(q, w); if (d < bd) { bd = d; best = (int)i; } }
+        }
+        if (best >= 0) { vf_.sel = best; vf_.sel_un = -1; refresh(); }
+        return;
+    }
     case Tool::PlotAlign: {   // R17a: any panel instance; the pads boxed next belong to it
         int img = 0;
         const int ci = pa_hit(w, tol, img);
@@ -1744,6 +1783,7 @@ void GerberWorkspace::rect(const BBox& w, int mods) {
     case Tool::Frame: { BBox b = w; gui::defer([this, b]() { set_frame(b); }); break; }   // legacy (no toolbar entry since R17b)
     case Tool::PlotAlign: pa_rect(w); break;
     case Tool::PkgWizard: wz_rect(w, mods); break;
+    case Tool::Verify: vf_rect(w); break;
     case Tool::FrameSel: if (fsel_.mode == 1) outline_pick_box(w, (mods & 2) != 0); else outline_draw_rect(w); break;
     default: zoom_to(w, 0.02); break;
     }
@@ -5872,8 +5912,396 @@ void GerberWorkspace::draw_pa_card() {
     ImGui::PopStyleColor();
 }
 
+// ===========================================================================
+// R29: Verify Placements — every placement looked for on the Gerber pads (core/placement_verify.h).
+// The Gerber is the reference. Gerbers are assumed on the plot (Auto-align moves them there by majority
+// vote, one undo step); results are in plot = Gerber world coordinates.
+// ===========================================================================
+namespace {
+ImU32 vf_col(VerifyStatus s) {
+    switch (s) {
+    case VerifyStatus::OK: return IM_COL32(60, 200, 90, 255);
+    case VerifyStatus::Shifted: return IM_COL32(255, 185, 0, 255);
+    case VerifyStatus::Rotated: return IM_COL32(230, 90, 230, 255);
+    case VerifyStatus::Partial: return IM_COL32(255, 125, 40, 255);
+    case VerifyStatus::NotFound: return IM_COL32(255, 60, 60, 255);
+    case VerifyStatus::NoPackage: return IM_COL32(150, 150, 150, 255);
+    }
+    return IM_COL32(200, 200, 200, 255);
+}
+} // namespace
+
+void GerberWorkspace::enter_verify() {
+    if (tool_ != Tool::Verify) set_tool(Tool::Verify);
+    vf_run(false);
+    refresh();
+}
+
+bool GerberWorkspace::vf_row_visible(int i) const {
+    if (i < 0 || i >= (int)vf_.rep.results.size()) return false;
+    const VerifyResult& r = vf_.rep.results[i];
+    switch (vf_.filter) {
+    case -1: return r.status != VerifyStatus::OK || (r.alt_group >= 0 && vf_.rep.alt_groups[r.alt_group].double_fitted());
+    case 6: return true;
+    case 7: return r.alt_group >= 0;
+    case 8: return false;
+    default: return (int)r.status == vf_.filter;
+    }
+}
+
+void GerberWorkspace::vf_run(bool keep_sel) {
+    Project& p = doc->prj;
+    int sel_comp = -1, sel_img = 0;
+    if (keep_sel && vf_.sel >= 0 && vf_.sel < (int)vf_.rep.results.size()) { sel_comp = vf_.rep.results[vf_.sel].comp; sel_img = vf_.rep.results[vf_.sel].image; }
+    vf_.layers.clear();
+    for (int side = 0; side < 2; ++side) {
+        vf_.pads[side].clear();
+        const int li = side_pad_layer(side);
+        if (li < 0) continue;
+        BBox b = layer_world_box(li);
+        if (b.empty()) continue;
+        b.inflate(1.0);
+        vf_.pads[side] = pads_in(li, io::box_quad(b));
+        vf_.layers += (vf_.layers.empty() ? "" : ", ") + std::string(side ? "bottom " : "top ") + p.layers[li].name;
+    }
+    vf_.rep = verify_placements(p, vf_.pads[0], vf_.pads[1], Xform{}, vf_.opt);
+    for (auto& r : vf_.rep.results) r.snapped = vf_.snapped.count(r.comp) > 0;
+    vf_.ran = true;
+    vf_.sel = -1;
+    vf_.sel_un = -1;
+    if (sel_comp >= 0)
+        for (size_t i = 0; i < vf_.rep.results.size(); ++i)
+            if (vf_.rep.results[i].comp == sel_comp && vf_.rep.results[i].image == sel_img) vf_.sel = (int)i;
+    gui::status("Verify Placements: " + vf_.rep.summary(), ToastKind::Info);
+}
+
+void GerberWorkspace::vf_auto_align() {
+    Project& p = doc->prj;
+    std::vector<Pad> all;
+    for (int side = 0; side < 2; ++side) {
+        const int li = side_pad_layer(side);
+        if (li < 0) continue;
+        BBox b = layer_world_box(li);
+        if (b.empty()) continue;
+        b.inflate(1.0);
+        const auto v = pads_in(li, io::box_quad(b));
+        all.insert(all.end(), v.begin(), v.end());
+    }
+    if (all.empty()) { gui::status("No paste or copper layer with pads: set the layer roles in the Layers list first.", ToastKind::Warning); return; }
+    vf_.vote = vote_alignment(p, all, false);
+    if (!vf_.vote.ok || vf_.vote.votes < 3) { gui::status("Auto-align found no clear majority: align by hand (Align Plot).", ToastKind::Warning); return; }
+    const Xform M = vf_.vote.T.inverse();   // Gerbers -> plot
+    if (std::hypot(M.tx, M.ty) < 1e-6 && vf_.vote.rot == 0) { gui::status("Already aligned: " + vf_.vote.describe() + ".", ToastKind::Info); vf_run(); return; }
+    doc->checkpoint("Auto-align Gerbers (majority vote)");
+    for (int i = 0; i < nlayers(); ++i) premultiply_layer(p.layers[i], M);
+    move_gerber_built(p, M);
+    p.plot_aligned = true;
+    p.dirty = true;
+    doc->changed(ui::CH_LAYERS | ui::CH_GEOMETRY);
+    const Vec2 c = M.apply({cx_, cy_});
+    cx_ = c.x; cy_ = c.y;
+    clear_buffer();
+    undo_toast("Gerbers moved onto the plot: " + vf_.vote.describe() + "  \xC2\xB7  Ctrl+Z undoes");
+    vf_run();
+}
+
+void GerberWorkspace::vf_snap(const std::vector<int>& rows, const char* what) {
+    Project& p = doc->prj;
+    std::vector<const VerifyResult*> v;
+    std::set<int> comps;
+    for (int i : rows) {
+        if (i < 0 || i >= (int)vf_.rep.results.size()) continue;
+        const VerifyResult& r = vf_.rep.results[i];
+        if (r.status == VerifyStatus::NotFound || r.status == VerifyStatus::NoPackage || r.status == VerifyStatus::OK) continue;
+        if (!comps.insert(r.comp).second) continue;   // panel: one instance moves the root once
+        v.push_back(&r);
+    }
+    if (v.empty()) { gui::status("Nothing to snap.", ToastKind::Info); return; }
+    doc->checkpoint(what);
+    int n = 0;
+    for (auto* r : v) if (snap_to_gerber(p, *r, Xform{})) { vf_.snapped.insert(r->comp); ++n; }
+    doc->changed(ui::CH_GEOMETRY);
+    undo_toast(std::to_string(n) + " placement(s) snapped onto their Gerber pads (source position kept)  \xC2\xB7  Ctrl+Z undoes");
+    vf_run();
+}
+
+void GerberWorkspace::vf_rect(const BBox& w) {
+    if (!vf_.box_mode) { zoom_to(w, 0.02); return; }
+    if (vf_.sel < 0 || vf_.sel >= (int)vf_.rep.results.size()) { gui::status("Select the placement in the list first, then box its pads."); return; }
+    const VerifyResult r = vf_.rep.results[vf_.sel];
+    const int li = side_pad_layer(r.bottom ? 1 : 0);
+    if (li < 0) { gui::status("No paste / copper layer for that side.", ToastKind::Warning); return; }
+    const std::vector<Vec2> quad = band_quad_.empty() ? io::box_quad(w) : band_quad_;
+    std::vector<Vec2> c;
+    for (const Pad& d : pads_in(li, quad)) c.push_back(d.pos);
+    if (c.empty()) { gui::status("No pads of " + doc->prj.layers[li].name + " in the box."); return; }
+    const Vec2 at = pad_selection_centre(c);
+    doc->checkpoint("Move " + doc->prj.comps[r.comp].ref + " to the boxed pads");
+    move_instance_to(doc->prj, r.comp, r.image, at, Xform{});
+    vf_.snapped.insert(r.comp);
+    doc->changed(ui::CH_GEOMETRY);
+    undo_toast(doc->prj.comps[r.comp].ref + " moved to the centre of " + std::to_string(c.size()) + " boxed pad(s)  \xC2\xB7  Ctrl+Z undoes");
+    vf_.box_mode = false;
+    vf_run();
+}
+
+void GerberWorkspace::vf_export() {
+    const Project& p = doc->prj;
+    std::wstring path = ui::W((p.info.name.empty() ? std::string("placements") : p.info.name) + " verify.csv");
+    for (auto& ch : path) if (ch == L'/' || ch == L'\\' || ch == L':') ch = L'_';
+    if (!ui::save_file_dialog(app::frame_hwnd(), L"Export Verify Report", {{L"CSV (*.csv)", L"*.csv"}}, L"csv", path)) return;
+    std::string note = "Project " + p.info.name + "; Gerber pads: " + vf_.layers;
+    if (vf_.vote.ok) note += "; auto-align " + vf_.vote.describe();
+    std::string err;
+    const std::string body = verify_report_csv(p, vf_.rep, note);
+    if (write_file(ui::U(path), body.data(), body.size(), err)) gui::status("Report saved: " + ui::U(path), ToastKind::Success);
+    else gui::status("Could not save the report: " + err, ToastKind::Error);
+}
+
+void GerberWorkspace::vf_focus(int row) {
+    if (row < 0 || row >= (int)vf_.rep.results.size()) return;
+    vf_.sel = row;
+    vf_.sel_un = -1;
+    const VerifyResult& r = vf_.rep.results[row];
+    BBox b;
+    b.add(r.expected); b.add(r.found);
+    b.inflate(4.0);
+    zoom_to(b, 0.05);
+}
+
+void GerberWorkspace::draw_vf_overlay(ImDrawList* dl) {
+    const Project& p = doc->prj;
+    auto inview = [&](Vec2 w) { const ImVec2 s = w2s(w); return s.x > pos_.x - 40 && s.y > pos_.y - 40 && s.x < pos_.x + size_.x + 40 && s.y < pos_.y + size_.y + 40; };
+    // unclaimed pad groups: dashed red boxes
+    for (size_t k = 0; k < vf_.rep.unclaimed.size(); ++k) {
+        const auto& u = vf_.rep.unclaimed[k];
+        if (!inview(u.centre)) continue;
+        const ImVec2 a = w2s({u.box.x0, u.box.y1}), b = w2s({u.box.x1, u.box.y0});
+        const ImVec2 mn(std::min(a.x, b.x) - S(3), std::min(a.y, b.y) - S(3)), mx(std::max(a.x, b.x) + S(3), std::max(a.y, b.y) + S(3));
+        const ImU32 c = (int)k == vf_.sel_un ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 60, 60, 220);
+        const float dash = S(5);
+        auto dline = [&](ImVec2 p0, ImVec2 p1) {
+            const float len = std::hypot(p1.x - p0.x, p1.y - p0.y);
+            for (float t = 0; t < len; t += dash * 2) {
+                const float t1 = std::min(len, t + dash);
+                dl->AddLine(ImVec2(p0.x + (p1.x - p0.x) * t / len, p0.y + (p1.y - p0.y) * t / len), ImVec2(p0.x + (p1.x - p0.x) * t1 / len, p0.y + (p1.y - p0.y) * t1 / len), c, S(1.6f));
+            }
+        };
+        dline(mn, ImVec2(mx.x, mn.y)); dline(ImVec2(mx.x, mn.y), mx); dline(mx, ImVec2(mn.x, mx.y)); dline(ImVec2(mn.x, mx.y), mn);
+        dl->AddText(ImVec2(mn.x, mn.y - S(15)), c, "no placement");
+    }
+    // markers: OK = small dot; everything else = ring in its colour, arrow to where the pads are
+    for (size_t i = 0; i < vf_.rep.results.size(); ++i) {
+        const VerifyResult& r = vf_.rep.results[i];
+        if (!inview(r.expected) && !inview(r.found)) continue;
+        const ImU32 c = vf_col(r.status);
+        const ImVec2 e = w2s(r.expected), f = w2s(r.found);
+        const bool vis = vf_row_visible((int)i);
+        if (r.status == VerifyStatus::OK) { dl->AddCircleFilled(e, S(vis ? 3.f : 2.f), (c & 0x00FFFFFF) | (vis ? 0xE0000000u : 0x70000000u), 10); continue; }
+        if (!vis) { dl->AddCircleFilled(e, S(2.f), (c & 0x00FFFFFF) | 0x60000000u, 10); continue; }
+        dl->AddCircle(e, S(6), c, 16, S(1.8f));
+        if (r.status == VerifyStatus::Shifted || r.status == VerifyStatus::Rotated || r.status == VerifyStatus::Partial) {
+            if (std::hypot(f.x - e.x, f.y - e.y) > S(3)) {
+                dl->AddLine(e, f, c, S(1.6f));
+                dl->AddCircleFilled(f, S(3), c, 10);
+            }
+        }
+        if (r.alt_group >= 0 && vf_.rep.alt_groups[r.alt_group].double_fitted()) dl->AddCircle(e, S(10), IM_COL32(80, 160, 255, 255), 16, S(1.4f));
+        dl->AddText(ImVec2(e.x + S(8), e.y - S(18)), c, p.comps[r.comp].ref.c_str());
+    }
+    // selected row: located pads glow, expected package pads as rings, label
+    if (vf_.sel >= 0 && vf_.sel < (int)vf_.rep.results.size()) {
+        const VerifyResult& r = vf_.rep.results[vf_.sel];
+        const Component& c = p.comps[r.comp];
+        const auto& pl = vf_.pads[r.bottom ? 1 : 0];
+        for (int j : r.pads) if (j >= 0 && j < (int)pl.size()) glow_pad(dl, pl[j]);
+        if (const Package* pk = p.package_of(c)) {
+            const Xform X = p.instance_xform(c, r.image);
+            for (auto& d : pk->pads) dl->AddCircle(w2s(X.apply(d.pos)), S(4), vf_col(r.status), 12, S(1.4f));
+        }
+        const ImVec2 e = w2s(r.expected);
+        dl->AddLine(ImVec2(e.x - S(9), e.y), ImVec2(e.x + S(9), e.y), IM_COL32(255, 214, 10, 255), S(1.6f));
+        dl->AddLine(ImVec2(e.x, e.y - S(9)), ImVec2(e.x, e.y + S(9)), IM_COL32(255, 214, 10, 255), S(1.6f));
+        std::string t = c.ref + "  " + c.package + "  " + verify_status_name(r.status);
+        if (r.status == VerifyStatus::Shifted || r.status == VerifyStatus::Rotated || r.status == VerifyStatus::Partial) {
+            char b[96]; std::snprintf(b, sizeof b, "  %.3f mm", r.dist()); t += b;
+            if (r.drot != 0) { std::snprintf(b, sizeof b, "  %+g\xC2\xB0", r.drot); t += b; }
+        }
+        dl->AddText(ImVec2(e.x + S(12), e.y + S(6)), IM_COL32(255, 214, 10, 255), t.c_str());
+    }
+}
+
+void GerberWorkspace::draw_vf_card() {
+    const GTheme& T = th();
+    Project& p = doc->prj;
+    const float cw = S(440);
+    ImGui::SetCursorScreenPos(card_pos(ImVec2(pos_.x + size_.x - cw - S(12), pos_.y + S(56)), vf_.card_off, pos_, pos_ + size_, cw));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, col_alpha(T.panel, 0.96f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, S(10));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(12), S(10)));
+    ImGui::BeginChild("##vfcard", ImVec2(cw, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Border | ImGuiChildFlags_AlwaysUseWindowPadding);
+    card_drag_handle("##vfdrag", vf_.card_off, ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() + S(2));
+    ImGui::PushFont(g_font_bold);
+    ImGui::TextUnformatted("Verify Placements");
+    ImGui::PopFont();
+    if (ImGui::IsItemHovered()) tooltip("Drag the title to move this card (double-click: back to its place)");
+    ImGui::PushStyleColor(ImGuiCol_Text, T.text_dim);
+    ImGui::TextWrapped("Pads: %s", vf_.layers.empty() ? "no paste / copper layer (set the layer roles)" : vf_.layers.c_str());
+    ImGui::PopStyleColor();
+    if (button("Auto-align", Icon::Link, !p.plot_aligned, ImVec2(0, 0))) vf_auto_align();
+    tooltip("Moves the Gerbers onto the plot by majority vote: every placement votes for the offset that puts it on its pads,\n"
+            "so parts that moved in another revision do not pull the result (0/90/180/270). One undo step.");
+    ImGui::SameLine();
+    if (button("Re-check", Icon::Undo, false, ImVec2(0, 0))) vf_run();
+    ImGui::SameLine();
+    if (button("Export report", Icon::Save, false, ImVec2(0, 0), vf_.ran)) gui::defer([this]() { vf_export(); });
+    if (vf_.vote.ok) { ImGui::PushStyleColor(ImGuiCol_Text, T.text_dim); ImGui::TextWrapped("Auto-align: %s", vf_.vote.describe().c_str()); ImGui::PopStyleColor(); }
+    const VerifyReport& R = vf_.rep;
+    {   // score
+        const double pct = R.located_pct();
+        const ImU32 sc = pct >= 98 ? T.ok : pct >= 85 ? T.warn : IM_COL32(255, 80, 80, 255);
+        ImGui::PushFont(g_font_bold);
+        ImGui::PushStyleColor(ImGuiCol_Text, sc);
+        ImGui::Text("%.1f%% on their pads", pct);
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%d of %d, %d exact)", R.n[0] + R.n[1] + R.n[2], R.verifiable, R.n[0]);
+        if (ImGui::IsItemHovered())
+            tooltip("Placements whose package pads were found on the Gerber (OK + shifted + rotated).\n"
+                    "Near 100%: the right revision, maybe a few edits. 80-95%: likely another revision of the board. Low: different board or not aligned.");
+        if (!p.plot_aligned && pct < 50) { ImGui::PushStyleColor(ImGuiCol_Text, T.warn); ImGui::TextWrapped("Low match: the plot may not be aligned to the Gerbers yet (Auto-align)."); ImGui::PopStyleColor(); }
+    }
+    // filter chips
+    int dbl = 0;
+    for (auto& g : R.alt_groups) if (g.double_fitted()) ++dbl;
+    auto chip = [&](const char* label, int n, int f, ImU32 col) {
+        char b[64]; std::snprintf(b, sizeof b, "%s %d##vff%d", label, n, f);
+        const bool on = vf_.filter == f;
+        ImGui::PushStyleColor(ImGuiCol_Button, on ? (col & 0x00FFFFFF) | 0x90000000u : (col & 0x00FFFFFF) | 0x30000000u);
+        if (ImGui::SmallButton(b)) { vf_.filter = f; vf_.sel = -1; vf_.sel_un = -1; }
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (ImGui::GetContentRegionAvail().x < S(90)) ImGui::NewLine();
+    };
+    int attention = 0;
+    for (int i = 0; i < (int)R.results.size(); ++i) { const int keep = vf_.filter; vf_.filter = -1; if (vf_row_visible(i)) ++attention; vf_.filter = keep; }
+    chip("Check", attention, -1, IM_COL32(255, 185, 0, 255));
+    chip("Shifted", R.n[1], 1, vf_col(VerifyStatus::Shifted));
+    chip("Rotated", R.n[2], 2, vf_col(VerifyStatus::Rotated));
+    chip("Partial", R.n[3], 3, vf_col(VerifyStatus::Partial));
+    chip("Not found", R.n[4], 4, vf_col(VerifyStatus::NotFound));
+    chip("No package", R.n[5], 5, vf_col(VerifyStatus::NoPackage));
+    chip("OK", R.n[0], 0, vf_col(VerifyStatus::OK));
+    chip("Alternate", (int)R.alt_groups.size(), 7, IM_COL32(80, 160, 255, 255));
+    chip("No placement", (int)R.unclaimed.size(), 8, IM_COL32(255, 60, 60, 255));
+    chip("All", (int)R.results.size(), 6, T.accent);
+    ImGui::NewLine();
+    if (dbl) { ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 90, 90, 255)); ImGui::TextWrapped("%d alternate-footprint group(s) have more than one part fitted (Validation: mark all but one DNP).", dbl); ImGui::PopStyleColor(); }
+    // list
+    const float lh = S(230);
+    if (vf_.filter == 8) {
+        if (ImGui::BeginTable("##vfun", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH, ImVec2(-1, lh))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Pads", ImGuiTableColumnFlags_WidthFixed, S(50));
+            ImGui::TableSetupColumn("Size mm", ImGuiTableColumnFlags_WidthFixed, S(100));
+            ImGui::TableSetupColumn("Near", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableHeadersRow();
+            for (int k = 0; k < (int)R.unclaimed.size(); ++k) {
+                const auto& u = R.unclaimed[k];
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                char b[48]; std::snprintf(b, sizeof b, "%d##vfu%d", (int)u.pads.size(), k);
+                if (ImGui::Selectable(b, vf_.sel_un == k, ImGuiSelectableFlags_SpanAllColumns)) {
+                    vf_.sel_un = k; vf_.sel = -1;
+                    BBox z = u.box; z.inflate(4.0); zoom_to(z, 0.05);
+                }
+                ImGui::TableNextColumn(); ImGui::Text("%.2f x %.2f%s", u.box.w(), u.box.h(), u.bottom ? " bot" : "");
+                ImGui::TableNextColumn(); ImGui::TextUnformatted(u.near_ref.empty() ? "-" : ("near " + u.near_ref + " (not found)").c_str());
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TextDisabled("Artwork with no placement: added in this revision, or a moved part. Add it with Add Component (pads).");
+    } else {
+        std::vector<int> rows;
+        for (int i = 0; i < (int)R.results.size(); ++i) if (vf_row_visible(i)) rows.push_back(i);
+        std::stable_sort(rows.begin(), rows.end(), [&](int a, int b) { return R.results[a].dist() > R.results[b].dist(); });
+        if (ImGui::BeginTable("##vfl", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH, ImVec2(-1, lh))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Ref", ImGuiTableColumnFlags_WidthFixed, S(70));
+            ImGui::TableSetupColumn("Package", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, S(80));
+            ImGui::TableSetupColumn("Off mm", ImGuiTableColumnFlags_WidthFixed, S(58));
+            ImGui::TableSetupColumn("Pads", ImGuiTableColumnFlags_WidthFixed, S(42));
+            ImGui::TableHeadersRow();
+            ImGuiListClipper clip;
+            clip.Begin((int)rows.size());
+            while (clip.Step())
+                for (int k = clip.DisplayStart; k < clip.DisplayEnd; ++k) {
+                    const int i = rows[k];
+                    const VerifyResult& r = R.results[i];
+                    const Component& c = p.comps[r.comp];
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    std::string ref = c.ref + (p.instance_count(c) > 1 ? " (" + std::to_string(r.image + 1) + ")" : std::string()) + (r.snapped ? " *" : "");
+                    if (ImGui::Selectable((ref + "##vfr" + std::to_string(i)).c_str(), vf_.sel == i, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick))
+                        vf_focus(i);
+                    if (ImGui::IsItemHovered() && r.snapped) tooltip("* snapped this session (source position kept in the CAD position)");
+                    ImGui::TableNextColumn(); ImGui::TextUnformatted(c.package.empty() ? "-" : c.package.c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::PushStyleColor(ImGuiCol_Text, vf_col(r.status));
+                    std::string st = verify_status_name(r.status);
+                    if (r.drot != 0) { char b[16]; std::snprintf(b, sizeof b, " %+g\xC2\xB0", r.drot); st += b; }
+                    ImGui::TextUnformatted(st.c_str());
+                    ImGui::PopStyleColor();
+                    if (r.alt_group >= 0) { ImGui::SameLine(); ImGui::TextColored(ImVec4(0.3f, 0.65f, 1, 1), "alt"); if (ImGui::IsItemHovered()) tooltip("Alternate footprint: shares its land with other placements"); }
+                    ImGui::TableNextColumn();
+                    if (r.status == VerifyStatus::Shifted || r.status == VerifyStatus::Rotated || r.status == VerifyStatus::Partial || r.status == VerifyStatus::OK) ImGui::Text("%.3f", r.dist());
+                    else ImGui::TextDisabled("-");
+                    ImGui::TableNextColumn();
+                    if (r.total) ImGui::Text("%d/%d", r.matched, r.total); else ImGui::TextDisabled("-");
+                }
+            ImGui::EndTable();
+        }
+    }
+    // actions
+    const bool have_sel = vf_.sel >= 0 && vf_.sel < (int)R.results.size();
+    const VerifyResult* sr = have_sel ? &R.results[vf_.sel] : nullptr;
+    const bool can_snap = sr && (sr->status == VerifyStatus::Shifted || sr->status == VerifyStatus::Rotated || sr->status == VerifyStatus::Partial);
+    if (button("Snap selected", Icon::Check, false, ImVec2(0, 0), can_snap)) vf_snap({vf_.sel}, "Snap placement to Gerber");
+    tooltip("Moves the selected placement onto its pads (and turns it when the pattern was found rotated).\nThe source (CAD) position stays in the placement for reference. Ctrl+Z undoes.");
+    ImGui::SameLine();
+    if (button(vf_.box_mode ? "Boxing: drag over its pads" : "Box by hand", Icon::Digitize, vf_.box_mode, ImVec2(0, 0), have_sel || vf_.box_mode)) vf_.box_mode = !vf_.box_mode;
+    tooltip("For a part the search did not find (or found wrong): drag a box around its correct pads;\nits centroid moves to the centre of the boxed pads (rotation unchanged).");
+    {
+        std::vector<int> small;
+        for (int i = 0; i < (int)R.results.size(); ++i) {
+            const VerifyResult& r = R.results[i];
+            if (r.status == VerifyStatus::Shifted && r.dist() <= vf_.accept_mm + 1e-9) small.push_back(i);
+        }
+        char b[96]; std::snprintf(b, sizeof b, "Accept %d shift(s) up to", (int)small.size());
+        if (button(b, Icon::Check, false, ImVec2(0, 0), !small.empty())) vf_snap(small, "Snap small shifts to Gerber");
+        tooltip("Snaps every 'Shifted' placement (all pads found, same rotation) moved no more than this. Ctrl+Z undoes.");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(S(70));
+        ImGui::InputFloat("mm##vfacc", &vf_.accept_mm, 0, 0, "%.2f");
+        vf_.accept_mm = std::clamp(vf_.accept_mm, 0.01f, 5.f);
+    }
+    {
+        float s = (float)vf_.opt.search;
+        ImGui::SetNextItemWidth(S(70));
+        if (ImGui::InputFloat("Search radius mm##vfsr", &s, 0, 0, "%.1f", ImGuiInputTextFlags_EnterReturnsTrue)) { vf_.opt.search = std::clamp((double)s, 0.5, 25.0); vf_run(); }
+        tooltip("How far from its expected position a part is looked for (Enter re-checks). Larger finds parts moved further, but can pick a neighbour.");
+    }
+    if (button("Close", Icon::None)) set_tool(Tool::Digitize);
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+}
+
 void GerberWorkspace::draw_r14_overlay(ImDrawList* dl) {
     if (tool_ == Tool::PlotAlign) draw_pa_overlay(dl);   // R17a
+    if (tool_ == Tool::Verify) draw_vf_overlay(dl);      // R29
     draw_sel_overlay(dl);   // R22b panel pitch / repeated circuits
 }
 
@@ -5881,6 +6309,7 @@ void GerberWorkspace::draw_r14_card() {
     // R22b (REVIEW_V21 §8.3): the outline tools have no card (selection / drawing on the canvas, then the
     // Board / Circuit popup); panel pitch and repeated-circuit detection share one compact card
     if (tool_ == Tool::PlotAlign) { draw_pa_card(); return; }   // R17a
+    if (tool_ == Tool::Verify) { draw_vf_card(); return; }      // R29
     draw_sel_card();
 }
 
@@ -6371,6 +6800,11 @@ void GerberWorkspace::draw_gbar(float w) {
            "Package assignment wizard: jumps to the first placement whose package has no pads, you box its Gerber pads,\n"
            "Confirm builds the package and assigns it to every placement using it, then it moves to the next one.", tool_ == Tool::PkgWizard))
         { if (tool_ == Tool::PkgWizard) set_tool(Tool::Digitize); else enter_pkg_wizard(""); }
+    if (lb("##gvf", compact < 2 ? "Verify Placements" : "Verify", Icon::Check,
+           "Verify Placements: looks for every placement's package pads on the Gerber (paste layer per side, else copper).\n"
+           "OK / shifted / rotated / partial / not found, alternate footprints sharing one land, pad groups with no placement.\n"
+           "Auto-align by majority vote, snap parts onto their pads, box by hand, export the report.", tool_ == Tool::Verify))
+        { if (tool_ == Tool::Verify) set_tool(Tool::Digitize); else enter_verify(); }
     if (lb("##gal", compact ? "" : "Align Layers", Icon::Offset, "Align one Gerber layer to another (one or two points), or transform layers", tool_ == Tool::AlignSrc || tool_ == Tool::AlignDst)) ImGui::OpenPopup("##galpop");
     if (ImGui::BeginPopup("##galpop")) {
         if (imenu("Align Layer (one point: move)", Icon::Offset, nullptr, (tool_ == Tool::AlignSrc || tool_ == Tool::AlignDst) && !align_two_)) { align_two_ = false; set_tool(Tool::AlignSrc); }

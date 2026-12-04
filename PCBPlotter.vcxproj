@@ -127,6 +127,7 @@
     <ClCompile Include="src\core\panelize.cpp" />
     <ClCompile Include="src\core\pkg_library.cpp" />
     <ClCompile Include="src\core\placement_check.cpp" />
+    <ClCompile Include="src\core\placement_verify.cpp" />
     <ClCompile Include="src\core\plot_align.cpp" />
     <ClCompile Include="src\core\program_gen.cpp" />
     <ClCompile Include="src\core\project.cpp" />
@@ -136,6 +137,7 @@
     <ClCompile Include="src\core\sheet_format.cpp" />
     <ClCompile Include="src\core\sheet_look.cpp" />
     <ClCompile Include="src\core\sheet_model.cpp" />
+    <ClCompile Include="src\core\side_bom.cpp" />
     <ClCompile Include="src\core\sides.cpp" />
     <ClCompile Include="src\core\transform.cpp" />
     <ClCompile Include="src\io\align_pads.cpp" />
@@ -169,6 +171,7 @@
     <ClCompile Include="src\io\juki_autopart.cpp" />
     <ClCompile Include="src\io\juki_builtin.cpp" />
     <ClCompile Include="src\io\juki_import.cpp" />
+    <ClCompile Include="src\io\juki_pair.cpp" />
     <ClCompile Include="src\io\juki_record.cpp" />
     <ClCompile Include="src\io\juki_research.cpp" />
     <ClCompile Include="src\io\juki_research_rules.cpp" />
@@ -287,6 +290,7 @@
     <ClInclude Include="src\core\panelize.h" />
     <ClInclude Include="src\core\pkg_library.h" />
     <ClInclude Include="src\core\placement_check.h" />
+    <ClInclude Include="src\core\placement_verify.h" />
     <ClInclude Include="src\core\plot_align.h" />
     <ClInclude Include="src\core\program_gen.h" />
     <ClInclude Include="src\core\project.h" />
@@ -294,6 +298,7 @@
     <ClInclude Include="src\core\selection_sets.h" />
     <ClInclude Include="src\core\sha256.h" />
     <ClInclude Include="src\core\sheet.h" />
+    <ClInclude Include="src\core\side_bom.h" />
     <ClInclude Include="src\core\sides.h" />
     <ClInclude Include="src\core\transform.h" />
     <ClInclude Include="src\io\align_pads.h" />
@@ -325,6 +330,7 @@
     <ClInclude Include="src\io\juki_autopart.h" />
     <ClInclude Include="src\io\juki_builtin.h" />
     <ClInclude Include="src\io\juki_import.h" />
+    <ClInclude Include="src\io\juki_pair.h" />
     <ClInclude Include="src\io\juki_record.h" />
     <ClInclude Include="src\io\juki_research.h" />
     <ClInclude Include="src\io\juki_research_rules.h" />

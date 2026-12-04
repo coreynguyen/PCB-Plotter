@@ -3,6 +3,7 @@
 // ============================================================================
 #include "placement_check.h"
 #include "package_edit.h"
+#include "placement_verify.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -44,6 +45,7 @@ const char* check_code_name(CheckCode c) {
     case CheckCode::OrphanNotInBom: return "orphan_not_in_bom";
     case CheckCode::DnpInBom: return "dnp_in_bom";
     case CheckCode::BomImport: return "bom_import";
+    case CheckCode::DoubleFitted: return "double_fitted";
     }
     return "?";
 }
@@ -55,6 +57,7 @@ const char* check_code_badge(CheckCode c) {
     case CheckCode::OrphanNotInBom: return "ORPH";
     case CheckCode::DnpInBom: return "DNP";
     case CheckCode::BomImport: return "BOM";
+    case CheckCode::DoubleFitted: return "2FIT";
     case CheckCode::MissingPartNumber: return "UNAS";
     default: return check_code_name(c);
     }
@@ -335,6 +338,16 @@ std::vector<PlacementIssue> check_placements(const Project& prj, const Placement
             m += f.text.empty() ? f.title : f.text;
             add(Severity::Warning, CheckCode::BomImport, std::move(m), std::move(ix));
         }
+    }
+    // ---- R29: alternate footprints (several placements on one land: SOT-23 inside a DPAK, C1/C2/C3 sharing pads).
+    // Only one of them may be fitted; two with a part number and not DNP would be placed on top of each other.
+    for (auto& g : find_alternate_footprints(prj)) {
+        if (!g.double_fitted()) continue;
+        std::string refs;
+        std::vector<int> ix;
+        for (int ci : g.comps) if (comp_state(C[ci]) == CompState::Placed) { refs += (refs.empty() ? "" : ", ") + C[ci].ref; ix.push_back(ci); }
+        add(Severity::Warning, CheckCode::DoubleFitted,
+            "Alternate footprints share one land and " + std::to_string(g.fitted) + " are fitted (" + refs + "): mark all but one DNP", std::move(ix));
     }
     std::stable_sort(out.begin(), out.end(), [](const PlacementIssue& a, const PlacementIssue& b) { return a.severity > b.severity; });
     return out;
