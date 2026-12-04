@@ -46,6 +46,21 @@ bool parse_ipc356_text(const std::string& text, const Ipc356Options& opt, Ipc356
     std::vector<std::string> net_order;
     std::map<std::string, std::string> net_alias;    // 356A "P  NNAME1  long name" aliases
     bool any = false;
+    // R28: rotation direction (standard: CCW). Auto: a comment saying "clockwise" (not counter/anti-) flips it.
+    bool cw = opt.rotation_dir == 2;
+    if (opt.rotation_dir == 0)
+        for (auto& raw : split_lines(text)) {
+            if (raw.empty() || raw[0] != 'C') continue;
+            const std::string l = to_lower(raw);
+            const size_t at = l.find("clockwise");
+            if (at == std::string::npos || l.find("rotat") == std::string::npos) continue;
+            const std::string before = l.substr(at >= 8 ? at - 8 : 0, at >= 8 ? 8 : at);
+            if (before.find("counter") == std::string::npos && before.find("anti") == std::string::npos) {
+                cw = true;
+                res.warnings.push_back("Rotation read as clockwise (the file says so; the IPC-D-356 standard is counter-clockwise)");
+            }
+            break;
+        }
     for (auto& raw : split_lines(text)) {
         if (raw.empty()) continue;
         if (raw[0] == 'C') continue;
@@ -110,7 +125,7 @@ bool parse_ipc356_text(const std::string& text, const Ipc356Options& opt, Ipc356
             } else if (c == 'Y' && xy_seen >= 1 && (n = read_int(raw, i + 1, v, false))) {
                 p.h = v * k; i += 1 + n; xy_seen = 2;
             } else if (c == 'R' && (n = read_int(raw, i + 1, v, false))) {
-                p.rot = (double)v; i += 1 + n;
+                p.rot = cw ? norm_deg(-(double)v) : (double)v; i += 1 + n;
             } else if (c == 'S' && (n = read_int(raw, i + 1, v, false))) {
                 i += 1 + n;
             } else ++i;

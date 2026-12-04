@@ -1996,13 +1996,16 @@ void register_builtin_plugins(PluginRegistry& r) {
         PluginInfo i = make_info("ipc356", "IPC-D-356 netlist", K::Importer, {"ipc", "356", "d356"}, "CAD");
         i.options = {opt_bool_def("replace", "Replace existing components", true),
                      opt_bool_def("include_vias", "Import vias", false),
-                     opt_bool_def("normalise_rotation", "Recover part rotation (axis-aligned packages)", true)};
+                     opt_bool_def("normalise_rotation", "Recover part rotation (axis-aligned packages)", true),
+                     opt_enum_def("rotation_dir", "Pad rotation direction", {"auto", "ccw", "cw"}, "auto",
+                                  "auto = counter-clockwise (the IPC-D-356 standard) unless the file says it is clockwise")};
         r.add(std::make_unique<FnImporter>(i, sniff_ipc356,
             [](const std::string& path, const Options& o, Project& prj, ImportReport& rep, std::string& err) {
                 io::Ipc356Options io_;
                 io_.replace = opt_bool(o, "replace", true);
                 io_.include_vias = opt_bool(o, "include_vias");
                 io_.normalise_rotation = opt_bool(o, "normalise_rotation", true);
+                { const std::string rd = opt(o, "rotation_dir", "auto"); io_.rotation_dir = rd == "ccw" ? 1 : rd == "cw" ? 2 : 0; }
                 io::Ipc356Result res;
                 if (!io::import_ipc356_file(path, prj, io_, res, err)) return false;
                 rep.components_added = res.components;
