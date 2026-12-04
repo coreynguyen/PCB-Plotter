@@ -8,7 +8,8 @@
 //
 // Side order: a linked layer pair (Side 1 = run first), else the first two placement layers in model
 // order, else the physical side (Top = Side 1). Placements on any other / no layer follow their
-// physical side. Fiducials and holes are not parts. BOM DNP references go to their own list;
+// physical side. Fiducials and holes are not parts; through-hole parts (drilled package) get their
+// own list (the side lists are SMT kitting bins). BOM DNP references go to their own list;
 // placements with no part number are listed as "???" lines (one per package) so nothing is lost.
 // ============================================================================
 #pragma once
@@ -41,6 +42,8 @@ struct SideBom {
     std::vector<SideBomGroup> sides;   // always 2: Side 1, Side 2
     std::vector<SideBomLine> dnp;      // per part, refs from both sides (other_side_qty unused)
     std::vector<SideBomLine> both;     // parts that are on both sides (qty = Side 1 + Side 2 refs)
+    std::vector<SideBomLine> not_smt;  // through-hole parts (drilled package): not in the SMT side lists
+    int mech_skipped = 0;              // drilled placements with no part number (mounting holes...): not listed
     std::string basis;             // how the sides were decided (shown on the sheets)
     int unknown_refs = 0;          // placements without a part number
 };

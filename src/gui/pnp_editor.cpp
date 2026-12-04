@@ -19,6 +19,7 @@
 #include "../core/fileio.h"
 #include "../core/machine_job.h"
 #include "../core/project.h"
+#include "../io/juki_pair.h"
 #include "../io/juki_import.h"
 #include "../io/pnp_program.h"
 #include "../ui/d2d.h"
@@ -1764,6 +1765,20 @@ bool pnp_route_open(const std::wstring& path) {
     if (!io::pnp_is_program_ext(ext_of(path))) return false;
     if (app::g_quiet_import) {   // command line / automation: import unless asked for the editor
         if (!_wgetenv(L"PCBP_PNP_EDITOR")) return false;
+        pnp_open(path);
+        return true;
+    }
+    // R28: a two-sided job ([Side 1]/[Side 2], Top/Bottom next to each other): importing both is the default
+    int side = 0;
+    const std::string partner = juki::find_side_partner(ui::U(path), &side);
+    if (!partner.empty()) {
+        const std::wstring other = file_name_of(ui::W(partner));
+        int ch = ui::prompt_choice(app::frame_hwnd(), L"Open " + file_name_of(path),
+                                   L"This is Side " + std::to_wstring(side) + L" of a two-sided job; Side " + std::to_wstring(3 - side) + L" is " + other +
+                                   L".\n\nImport both sides as one project (two linked layers: kit list by side, review, re-export), or open this program in the Program Editor?",
+                                   {L"Import both sides", L"Open in Program Editor"}, 0);
+        if (ch < 0) return true;
+        if (ch == 0) return false;   // the importer loads the pair
         pnp_open(path);
         return true;
     }
