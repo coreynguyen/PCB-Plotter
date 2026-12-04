@@ -16,6 +16,7 @@
 #include "../app/app.h"
 #include "../core/fileio.h"
 #include "../core/panelize.h"
+#include "../core/side_bom.h"
 #include "../core/plot_align.h"
 #include "../core/arrays.h"   // R22
 #include "../core/transform.h"
@@ -3136,6 +3137,43 @@ bool dlg_transform(HWND owner, Doc& d) {
         show_text(owner, L"Transform", t);
     }
     return true;
+}
+
+// R28: BOM > Export Kit List by Side... — the BOM split into Side 1 / Side 2 (kitting bins), from the
+// layers the CAD import filled; no machine program needed. .xlsx (formatted, printable) or .csv.
+void dlg_export_side_bom(HWND owner, Doc& d) {
+    const SideBom sb = build_side_bom(d.prj);
+    if (sb.sides[0].placements + sb.sides[1].placements == 0) {
+        warning(owner, L"Kit List by Side", L"There are no placements yet. Import the CAD data (ODB++, IPC-2581, Allegro...) first.");
+        return;
+    }
+    const int lines = (int)(sb.sides[0].lines.size() + sb.sides[1].lines.size());
+    if (sb.unknown_refs * 2 > sb.sides[0].placements + sb.sides[1].placements &&
+        !ui::message(owner, L"Kit List by Side",
+                     std::to_wstring(sb.unknown_refs) + L" of " + std::to_wstring(sb.sides[0].placements + sb.sides[1].placements) +
+                     L" placements have no part number yet (listed as ???).\n\nImport the BOM first for a useful kit list, or export anyway?", true))
+        return;
+    std::wstring p = settings().dir_bom;
+    std::wstring base = W((sb.job.empty() ? std::string("Kit list") : sb.job) + " Kit List by Side");
+    for (auto& ch : base) if (ch == L'/' || ch == L'\\' || ch == L':' || ch == L'*' || ch == L'?' || ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|') ch = L'_';
+    if (!d.prj.path.empty()) {
+        std::wstring pp = W(d.prj.path);
+        const size_t sl = pp.find_last_of(L"\\/");
+        if (sl != std::wstring::npos) p = pp.substr(0, sl);
+    }
+    p = (p.empty() ? L"" : p + L"\\") + base + L".xlsx";
+    if (!ui::save_file_dialog(owner, L"Export Kit List by Side", {{L"Excel workbook (*.xlsx)", L"*.xlsx"}, {L"CSV (*.csv)", L"*.csv"}}, L"xlsx", p)) return;
+    const bool csv = p.size() > 4 && _wcsicmp(p.c_str() + p.size() - 4, L".csv") == 0;
+    char tb[32]; std::time_t now = std::time(nullptr); std::strftime(tb, sizeof tb, "%Y-%m-%d %H:%M", std::localtime(&now));
+    std::string err;
+    bool ok;
+    if (csv) { const std::string t = side_bom_csv(sb); ok = write_file(U(p), t.data(), t.size(), err); }
+    else { const std::vector<uint8_t> x = side_bom_xlsx(sb, tb); ok = write_file(U(p), x.data(), x.size(), err); }
+    if (!ok) { gui::toast("Could not save the kit list: " + err, gui::ToastKind::Error, 6.f); return; }
+    const std::string path = U(p);
+    gui::toast(sb.sides[0].title() + ": " + std::to_string(sb.sides[0].lines.size()) + " parts, " + sb.sides[1].title() + ": " +
+               std::to_string(sb.sides[1].lines.size()) + " parts (" + std::to_string(lines) + " lines)",
+               gui::ToastKind::Success, 6.f, "Open", [path, owner]() { ShellExecuteW(owner, L"open", W(path).c_str(), nullptr, nullptr, SW_SHOWNORMAL); });
 }
 
 // R26: BOM > Last Import Report... — the findings the BOM wizard showed at import, kept in Project::bom_log.

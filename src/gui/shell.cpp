@@ -1798,6 +1798,9 @@ static void draw_menu_bar() {
         menu_item(ID_BOM_EDIT);
         if (ImGui::IsItemHovered()) gui::tooltip("Open the Components > BOM table: every part number, its references, process and package; edit in place");
         if (menu_item_icon("Last Import Report\xE2\x80\xA6", ui::Icon::Report)) defer([]() { if (app::DocPtr dd = adoc()) app::dlg_bom_last_report(g_hwnd, *dd); });   // R26
+        if (menu_item_icon("Export Kit List by Side\xE2\x80\xA6", ui::Icon::Export)) defer([]() { if (app::DocPtr dd = adoc()) app::dlg_export_side_bom(g_hwnd, *dd); });   // R28
+        if (ImGui::IsItemHovered()) gui::tooltip("The BOM split into Side 1 and Side 2 (one sheet per kitting bin, plus parts used on both sides and DNP), "
+                                                 "straight from the imported CAD layers - no machine program needed. Excel (.xlsx) or CSV");
         if (ImGui::IsItemHovered()) gui::tooltip("Reopen the findings of the last BOM import (quantity mismatches, ranges, conflicting lines...). They are kept with the project and also listed in Checks and export Validation");
         ImGui::EndMenu();
     }

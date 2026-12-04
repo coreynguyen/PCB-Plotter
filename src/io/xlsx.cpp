@@ -395,11 +395,12 @@ std::string sheet_xml(const Book& b, int si, StyleWriter& sw, SST& sst) {
     x.reserve(1 << 16);
     x += "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" "
          "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">";
-    if (ws.tab_color || ws.autofilter.active()) {
+    if (ws.tab_color || ws.autofilter.active() || ws.print_fit_width) {
         x += "<sheetPr";
         if (ws.autofilter.active()) x += " filterMode=\"" + std::string(std::any_of(ws.autofilter.cols.begin(), ws.autofilter.cols.end(), [](const FilterColumn& f) { return f.active(); }) ? "1" : "0") + "\"";
         x += ">";
         if (ws.tab_color) x += "<tabColor rgb=\"" + hex_argb(ws.tab_color) + "\"/>";
+        if (ws.print_fit_width) x += "<pageSetUpPr fitToPage=\"1\"/>";   // R28
         x += "</sheetPr>";
     }
     Range used = ws.used_range();
@@ -612,6 +613,13 @@ std::string sheet_xml(const Book& b, int si, StyleWriter& sw, SST& sst) {
         x += "</dataValidations>";
     }
     x += "<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>";
+    if (ws.print_orientation || ws.print_fit_width) {   // R28
+        x += "<pageSetup";
+        if (ws.print_fit_width) x += " fitToWidth=\"1\" fitToHeight=\"0\"";
+        if (ws.print_orientation) x += std::string(" orientation=\"") + (ws.print_orientation == 2 ? "landscape" : "portrait") + "\"";
+        x += "/>";
+    }
+    if (!ws.print_footer.empty()) x += "<headerFooter><oddFooter>" + esc(ws.print_footer, false) + "</oddFooter></headerFooter>";
     x += "</worksheet>";
     return x;
 }
