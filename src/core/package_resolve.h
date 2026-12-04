@@ -86,6 +86,33 @@ PkgResolveReport package_report(const Project& prj);   // status only, nothing c
 // Pad bounding-box centre of a package (package coords): 0,0 when the placement centroid is the pad centre.
 Vec2 package_pad_centre(const Package& p);
 
+// ---- Packages from Gerber pads at every centroid (centroid-only imports: Quad .100, plain XY) ----
+// Every pad of a side's paste / copper layer is given to the nearest placement centroid of that side
+// (all placements claim pads, so neighbours split them). A group is accepted when its pad bounding-box
+// centre is on the centroid (<= max(centre_tol, centre_frac * group size)); otherwise pads without a
+// point-symmetric partner are released to the next-nearest placement and the groups are re-checked.
+// Targets: placements with no package name, and (include_unresolved) placements of unresolved packages.
+// Packages are built relative to each placement's centroid and rotation (package_from_board_pads) and
+// equal patterns share one package. Empty names get "GBR_<n>P_<W>x<H>[_k]"; an unresolved name keeps its
+// name when one pattern covers >= 80% of its built placements (the rest get GBR names), else every
+// placement of it gets a GBR name. Never touches resolved packages. Pads in board mm (see above).
+struct CentroidPadOptions {
+    double reach = 15.0;            // mm, a pad farther than this from every centroid is ignored
+    double centre_tol = 0.25;       // mm
+    double centre_frac = 0.2;       // of max(group width, height)
+    bool include_unresolved = true;
+};
+struct CentroidPadReport {
+    int targets = 0, built = 0, packages = 0, renamed = 0;
+    std::vector<std::string> no_pads;       // refs with no pad on their side's layer (through-hole on paste ...)
+    std::vector<std::string> off_centre;    // refs whose pads are not centred on the centroid (box them by hand)
+    std::vector<std::string> created;       // package names created / filled
+    std::string summary() const;
+};
+int centroid_pad_targets(const Project& prj, bool include_unresolved = true);   // placements the build would try
+CentroidPadReport build_packages_at_centroids(Project& prj, const std::vector<Pad>& top_pads,
+                                              const std::vector<Pad>& bottom_pads, const CentroidPadOptions& opt = {});
+
 // ---- wizard (Project::pkg_wizard) ----
 // Queue = unresolved packages not skipped, then skipped ones (revisit). Packages resolved meanwhile drop out.
 std::vector<std::string> wizard_queue(const Project& prj);

@@ -75,10 +75,16 @@ top-view coordinates with the footprint mirrored.
   the summary lists what is still unresolved. The rest: **Build from Gerber** — box the pads of one
   placement, then *Build & use for all N placements of <package>*; the built pads stay drawn on every
   placement until *Next package*.
+* **No package names at all** (Quad `.100` "REF X n Y n rot" lists, plain XY files): after aligning,
+  *Assign Packages from Gerber* → **Build from pads at every centroid**. Each pad of the side's paste
+  layer (else outer copper) goes to the nearest placement; groups centred on their centroid become
+  packages (equal patterns share one, named `GBR_<pads>P_<W>x<H>`). Placements it cannot do alone
+  (pads not centred, through-hole on the paste layer) get their own `GBR_<ref>` entry and are listed:
+  box those by hand. An unresolved name used for different patterns (e.g. every row "Y") is split.
 
 ### 3.1b Align the placements to the Gerbers
 * Gerber tab, **Align Plot to Gerber**: click a placement (any circuit), box its pads on the paste or
-  copper layer. Its centroid goes to the centre of the boxed pads (bounding box). Blue ghosts show
+  copper layer (the boxed pads glow). Its centroid goes to the centre of the boxed pads (bounding box). Blue ghosts show
   every placement where Apply would put it; pick 0/90/180/270 / Mirror until they sit on the pads,
   or box a second placement far away and choose *From refs*. Apply (Ctrl+Z undoes; the tool stays
   open to repeat). Drag the card's title to move it.
@@ -167,3 +173,8 @@ Click a row to select that part and zoom to it in the machine view.
 | "N through-hole pins without drill data: drill estimated" | Drill layer missing; drills are a guess (60 % of pad). Fine for placement, not for insertion checks. |
 | Board image looks skewed / bent | Add 4 well-spread points (perspective). A curved distortion that remains is lens distortion — use the AOI image instead. |
 | CircuitCAM imported nothing from the same job | Known CircuitCAM limits: needs an extracted folder, ignores `.Z` members and step-repeat, needs `# CMP` comments, ignores `UNITS=MM`. |
+
+### Keyboard: bottom tabs
+* **Ctrl+1 … Ctrl+7** open Info, Plots, Data, Gerber, Shapes, Files, Export (the shortcut is printed on
+  each tab). Ctrl+Tab / Ctrl+Shift+Tab still cycle. F1 stays Help; F2 / F3 / F5 stay rename / find /
+  refresh inside the views.

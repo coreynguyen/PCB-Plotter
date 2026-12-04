@@ -3,6 +3,7 @@
 // ============================================================================
 #include "text_import.h"
 #include "io_util.h"
+#include "text_table.h"
 #include "../core/geom.h"
 #include <algorithm>
 #include <cctype>
@@ -1829,6 +1830,13 @@ void assign_roles(ParsedText& t, const ImportLayout& lay, Purpose purpose) {
 bool analyze_text(const std::string& bytes, const ImportLayout& lay, Purpose purpose, ParsedText& out, std::string& err) {
     out = ParsedText{};
     std::string text = decode_text(bytes, lay.encoding, &out.encoding);
+    // Labelled "REF X n Y n rot name" lists (Quad .100): rewrite as a headed CSV while
+    // the layout is still automatic, so Reference / X / Y / Rotation map without help.
+    if (lay.sep == Sep::Auto && lay.mode == SplitMode::Auto && lay.skip_lines == 0 && lay.header_line == -1 &&
+        lay.stop_line < 0 && lay.fixed_cuts.empty()) {
+        std::string lxy;
+        if (normalize_labeled_xy(text, lxy)) text = std::move(lxy);
+    }
     {
         size_t p = 0;
         while (p <= text.size()) {

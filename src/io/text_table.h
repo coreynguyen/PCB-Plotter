@@ -73,4 +73,14 @@ bool read_text_table_file(const std::string& path, const TextTableOptions& opt,
 // Quote-aware split on a single delimiter character (doubled quote = literal).
 std::vector<std::string> split_delimited(const std::string& line, char delim, char quote = '"');
 
+// Labelled XY placement lists (Quad ".100" and similar CAD outputs):
+//     R1   X  1000 Y  2000  90 Missing
+//     ALTU1X  2400 Y  1800   0 Missing      (5-char reference field, no gap)
+// i.e. REF, the letter X, x, the letter Y, y, optional rotation, optional name.
+// When at least 80% of the non-blank lines (and >= 2) have this shape, returns
+// the same rows as CSV with a header (Reference,X,Y,Rotation,Part Number) so the
+// regular table readers map every column; the name "Missing" becomes blank.
+// Otherwise returns false and leaves out untouched. rows: converted rows.
+bool normalize_labeled_xy(const std::string& text, std::string& out, int* rows = nullptr);
+
 } // namespace pcbp::io

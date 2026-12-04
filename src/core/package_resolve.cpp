@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <map>
 #include <set>
 
 namespace pcbp {
@@ -475,6 +477,197 @@ int wizard_placement(const Project& prj, const std::string& pkg, int n) {
     std::stable_sort(v.begin(), v.end(), [&](int a, int b) { return ref_less(prj.comps[a].ref, prj.comps[b].ref); });
     const int k = ((n % (int)v.size()) + (int)v.size()) % (int)v.size();
     return v[k];
+}
+
+// ---------------------------------------------------------------------------
+// Packages from Gerber pads at every centroid
+// ---------------------------------------------------------------------------
+namespace {
+
+std::string cp_num(double v) {
+    char b[32]; std::snprintf(b, sizeof b, "%.2f", v);
+    std::string s = b;
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    return s;
+}
+
+// Pattern key: pads relative to their bounding-box centre (centroid rounding in the source file moves the
+// origin by a few hundredths), 0.05 mm grid.
+std::string cp_signature(const Package& pk) {
+    BBox e;
+    for (auto& d : pk.pads) e.add(d.pos);
+    const Vec2 c = e.center();
+    std::vector<std::string> v;
+    for (auto& d : pk.pads) {
+        char b[96];
+        std::snprintf(b, sizeof b, "%ld,%ld,%ld,%ld,%ld,%d", std::lround((d.pos.x - c.x) / 0.05), std::lround((d.pos.y - c.y) / 0.05),
+                      std::lround(d.w / 0.05), std::lround(d.h / 0.05), std::lround(norm_deg(d.rot)) % 180, (int)d.shape);
+        v.push_back(b);
+    }
+    std::sort(v.begin(), v.end());
+    std::string s;
+    for (auto& x : v) { s += x; s += ';'; }
+    return s;
+}
+
+} // namespace
+
+int centroid_pad_targets(const Project& prj, bool include_unresolved) {
+    int n = 0;
+    for (auto& c : prj.comps) {
+        if (c.feature != Feature::Component) continue;
+        if (c.package.empty()) { ++n; continue; }
+        if (include_unresolved) { const Package* p = prj.package_of(c); if (!p || !package_resolved(*p)) ++n; }
+    }
+    return n;
+}
+
+std::string CentroidPadReport::summary() const {
+    std::string s = std::to_string(built) + " of " + std::to_string(targets) + " placement(s) got pads from the Gerbers (" +
+                    std::to_string(packages) + " package(s))";
+    if (!no_pads.empty()) s += "; " + std::to_string(no_pads.size()) + " without pads on the layer";
+    if (!off_centre.empty()) s += "; " + std::to_string(off_centre.size()) + " need a box by hand";
+    return s;
+}
+
+CentroidPadReport build_packages_at_centroids(Project& prj, const std::vector<Pad>& top_pads,
+                                              const std::vector<Pad>& bottom_pads, const CentroidPadOptions& opt) {
+    CentroidPadReport rep;
+    ensure_package_entries(prj);
+    std::vector<int> target;
+    std::vector<char> is_target(prj.comps.size(), 0);
+    for (size_t i = 0; i < prj.comps.size(); ++i) {
+        const Component& c = prj.comps[i];
+        if (c.feature != Feature::Component) continue;
+        bool t = c.package.empty();
+        if (!t && opt.include_unresolved) { const Package* p = prj.package_of(c); t = !p || !package_resolved(*p); }
+        if (t) { target.push_back((int)i); is_target[i] = 1; }
+    }
+    rep.targets = (int)target.size();
+    if (target.empty()) return rep;
+
+    // per-side Voronoi grouping with symmetric pruning
+    std::vector<std::vector<Pad>> groups(prj.comps.size());
+    std::vector<char> ok(prj.comps.size(), 0);
+    for (int side = 0; side < 2; ++side) {
+        const std::vector<Pad>& pads = side == 0 ? top_pads : bottom_pads;
+        std::vector<int> owners;   // every placement of this side claims pads
+        for (size_t i = 0; i < prj.comps.size(); ++i) {
+            const Component& c = prj.comps[i];
+            if (c.feature == Feature::Component && (c.side == Side::Bottom) == (side == 1)) owners.push_back((int)i);
+        }
+        if (owners.empty() || pads.empty()) continue;
+        std::set<std::pair<int, int>> banned;   // (pad, comp)
+        std::vector<int> owner(pads.size(), -1);
+        for (int round = 0; round < 4; ++round) {
+            std::map<int, std::vector<int>> g;
+            for (size_t k = 0; k < pads.size(); ++k) {
+                int best = -1; double bd = opt.reach;
+                for (int ci : owners) {
+                    if (banned.count({(int)k, ci})) continue;
+                    const double d = dist(pads[k].pos, prj.comps[ci].pos);
+                    if (d < bd) { bd = d; best = ci; }
+                }
+                owner[k] = best;
+                if (best >= 0) g[best].push_back((int)k);
+            }
+            bool changed = false;
+            for (auto& [ci, idx] : g) {
+                const Vec2 cp = prj.comps[ci].pos;
+                BBox b;
+                for (int k : idx) b.add(pads[k].pos);
+                const double tol = std::max(opt.centre_tol, opt.centre_frac * std::max(b.w(), b.h()));
+                if (dist(b.center(), cp) <= tol || idx.size() < 2) continue;
+                // release pads that have no point-symmetric partner about the centroid
+                for (int k : idx) {
+                    const Vec2 m = cp * 2.0 - pads[k].pos;
+                    bool partner = false;
+                    for (int q : idx) if (dist(pads[q].pos, m) <= std::max(0.15, 0.25 * std::min(pads[k].w, pads[k].h))) { partner = true; break; }
+                    if (!partner) { banned.insert({k, ci}); changed = true; }
+                }
+            }
+            if (!changed) break;
+        }
+        std::map<int, std::vector<int>> g;
+        for (size_t k = 0; k < pads.size(); ++k) if (owner[k] >= 0) g[owner[k]].push_back((int)k);
+        for (int ci : owners) {
+            if (!is_target[ci]) continue;
+            auto it = g.find(ci);
+            if (it == g.end()) continue;
+            BBox b;
+            for (int k : it->second) { groups[ci].push_back(pads[k]); b.add(pads[k].pos); }
+            const double tol = std::max(opt.centre_tol, opt.centre_frac * std::max(b.w(), b.h()));
+            ok[ci] = dist(b.center(), prj.comps[ci].pos) <= tol;
+        }
+    }
+
+    // build + group by pattern
+    struct Built { int ci; Package pk; std::string sig; };
+    std::vector<Built> built;
+    for (int ci : target) {
+        const Component& c = prj.comps[ci];
+        if (groups[ci].empty()) { rep.no_pads.push_back(c.ref); continue; }
+        if (!ok[ci]) { rep.off_centre.push_back(c.ref); continue; }
+        Built b{ci, package_from_board_pads(groups[ci], c), ""};
+        b.pk.description = "Built from Gerber pads at " + c.ref;
+        b.sig = cp_signature(b.pk);
+        built.push_back(std::move(b));
+    }
+    rep.built = (int)built.size();
+    std::map<std::string, std::string> sig_name;   // GBR name per pattern
+    std::set<std::string> used;
+    for (auto& [n, pk] : prj.packages) used.insert(n);
+    auto gbr_name = [&](const Built& b) -> std::string {
+        auto it = sig_name.find(b.sig);
+        if (it != sig_name.end()) return it->second;
+        BBox e;
+        for (auto& d : b.pk.pads) { e.add(d.pos - Vec2{d.w / 2, d.h / 2}); e.add(d.pos + Vec2{d.w / 2, d.h / 2}); }
+        const std::string base = "GBR_" + std::to_string(b.pk.pads.size()) + "P_" + cp_num(e.w()) + "x" + cp_num(e.h());
+        std::string n = base;
+        for (int k = 2; used.count(n); ++k) n = base + "_" + std::to_string(k);
+        used.insert(n);
+        sig_name[b.sig] = n;
+        return n;
+    };
+    // decide names: per original package name, keep it when one pattern dominates
+    std::map<std::string, std::vector<const Built*>> by_name;
+    for (auto& b : built) by_name[prj.comps[b.ci].package].push_back(&b);
+    std::map<int, std::string> new_name;   // comp -> package
+    for (auto& [name, v] : by_name) {
+        std::string keep_sig;
+        if (!name.empty()) {
+            std::map<std::string, int> cnt;
+            for (auto* b : v) ++cnt[b->sig];
+            for (auto& [sg, k] : cnt) if (k * 5 >= (int)v.size() * 4) keep_sig = sg;
+        }
+        for (auto* b : v) new_name[b->ci] = (!keep_sig.empty() && b->sig == keep_sig) ? name : gbr_name(*b);
+    }
+    std::set<std::string> done;
+    for (auto& b : built) {
+        Component& c = prj.comps[b.ci];
+        const std::string& n = new_name[b.ci];
+        if (c.package != n) { c.package = n; c.pkg_src = DataSrc::Inferred; ++rep.renamed; }
+        if (done.insert(n).second) { assign_package_geometry(prj, n, b.pk, "gerber"); rep.created.push_back(n); }
+    }
+    rep.packages = (int)done.size();
+    // placements still without a package name get their own placeholder ("GBR_<ref>") so the wizard
+    // lists them one by one (box their pads by hand, e.g. on the copper layer for through-hole parts)
+    for (int ci : target) {
+        Component& c = prj.comps[ci];
+        if (!c.package.empty() || c.ref.empty()) continue;
+        c.package = "GBR_" + c.ref;
+        c.pkg_src = DataSrc::Inferred;
+    }
+    ensure_package_entries(prj);
+    // drop placeholder entries no placement uses any more
+    std::set<std::string> refd;
+    for (auto& c : prj.comps) if (!c.package.empty()) refd.insert(c.package);
+    for (auto it = prj.packages.begin(); it != prj.packages.end();) {
+        if (!refd.count(it->first) && !package_resolved(it->second)) it = prj.packages.erase(it); else ++it;
+    }
+    prj.dirty = true;
+    return rep;
 }
 
 } // namespace pcbp
