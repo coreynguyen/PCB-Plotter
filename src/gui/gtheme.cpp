@@ -7,6 +7,7 @@
 #include "../ui/theme.h"
 #include "imgui_internal.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <thread>
@@ -519,6 +520,39 @@ float anim(ImGuiID id, float target, float speed) {
 float anim(const char* key, float target, float speed) { return anim(ImGui::GetID(key), target, speed); }
 float pulse(float period) { if (g_perf) return 1.f; request_redraw(2); return 0.5f - 0.5f * std::cos((float)ImGui::GetTime() * 6.2831853f / period); }
 void flash(ImGuiID key) { g_flash[key] = ImGui::GetTime(); request_redraw(2); }
+
+double clock_s() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// R28: skeleton loading placeholder with a moving highlight
+void skeleton_bar(ImDrawList* dl, ImVec2 a, ImVec2 b, float rounding) {
+    const GTheme& t = th();
+    if (rounding < 0) rounding = (b.y - a.y) * 0.5f;
+    const ImU32 base = col_alpha(t.text_dim, 0.13f), hi = col_alpha(t.text_dim, 0.30f), clear = col_alpha(t.text_dim, 0.13f);
+    dl->AddRectFilled(a, b, base, rounding);
+    // the sweep runs across the whole window width so neighbouring bars shimmer together
+    const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
+    const float period = 1.4f, band = std::max(S(120), ws.x * 0.35f);
+    const float ph = (float)std::fmod(ImGui::GetTime(), (double)period) / period;
+    const float cx = wp.x - band + ph * (ws.x + 2 * band);
+    const float x0 = std::max(a.x, cx - band * 0.5f), x1 = std::min(b.x, cx + band * 0.5f);
+    if (x1 > x0) {
+        dl->PushClipRect(ImVec2(x0, a.y), ImVec2(x1, b.y), true);
+        dl->AddRectFilledMultiColor(ImVec2(cx - band * 0.5f, a.y), ImVec2(cx, b.y), clear, hi, hi, clear);
+        dl->AddRectFilledMultiColor(ImVec2(cx, a.y), ImVec2(cx + band * 0.5f, b.y), hi, clear, clear, hi);
+        dl->PopClipRect();
+    }
+    request_redraw(2);
+}
+void skeleton_lines(int rows, float width) {
+    static const float kw[] = {0.92f, 0.74f, 0.86f, 0.58f, 0.80f, 0.66f};
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float h = S(11), gap = S(9);
+    for (int i = 0; i < rows; ++i) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        skeleton_bar(dl, ImVec2(p.x, p.y + S(2)), ImVec2(p.x + width * kw[i % 6], p.y + S(2) + h));
+        ImGui::Dummy(ImVec2(width, h + gap));
+    }
+}
 float flash_amount(ImGuiID key, float secs) {
     auto it = g_flash.find(key);
     if (it == g_flash.end()) return 0;

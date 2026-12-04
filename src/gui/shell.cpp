@@ -3046,8 +3046,18 @@ void perf_tick() {
 }
 // which messages woke the loop (logged with PCBP_PERF_LOG; finds idle redraw sources)
 void perf_note_msg(unsigned id) { if (g_perf_st.log) g_perf_msgs[id]++; }
+// R28: slow operations, newest first (overlay + perf log)
+struct SlowOp { std::string what; double ms; double at; };
+std::deque<SlowOp> g_perf_slow;
+void perf_slow_impl(const char* what, double ms) {
+    if (ms < 15.0) return;
+    g_perf_slow.push_front({what, ms, now_s()});
+    if (g_perf_slow.size() > 8) g_perf_slow.pop_back();
+    if (g_perf_st.log) std::fprintf(g_perf_st.log, "slow %.1f ms  %s\n", ms, what);
+}
 // MsgWaitFor timeout path: keep the 1 s window rolling while idle without rendering
 } // namespace
+void perf_slow(const char* what, double ms) { perf_slow_impl(what, ms); }   // R28
 bool perf_overlay_on() { return g_perf_st.overlay; }
 void perf_overlay_toggle() { g_perf_st.overlay = !g_perf_st.overlay; request_redraw(2); }
 static void draw_perf_overlay() {
@@ -3067,6 +3077,10 @@ static void draw_perf_overlay() {
     ImGui::Text("adapter    %s%s", P.adapter.c_str(), P.software ? "  [software]" : "");
     ImGui::Text("scale      %.0f%% UI x %.0f%% DPI, icons %.0f%%", ui_scale() * 100, monitor_dpi_scale() * 100, icon_scale() * 100);
     ImGui::Text("perf mode  %s", perf_mode() ? "on" : "off");
+    if (!g_perf_slow.empty()) {   // R28
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.accent), "Slow steps (newest first)");
+        for (auto& s : g_perf_slow) ImGui::Text("%8.1f ms  %-28s %4.0fs ago", s.ms, s.what.c_str(), now_s() - s.at);
+    }
     ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(t.text_dim), "Overlay itself redraws once per second.");
     ImGui::PopFont();
     ImGui::End();
