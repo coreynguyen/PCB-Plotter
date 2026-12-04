@@ -17,6 +17,8 @@
 namespace pcbp {
 // R27: placeholder part written for BOM DNP placements (they stay in the program)
 inline constexpr const char* kDnpPart = "DNP";
+// R28: placeholder part for placements without a part number ("???", "???-2"... one per package)
+inline constexpr const char* kUnknownPart = "???";
 
 
 struct Project;

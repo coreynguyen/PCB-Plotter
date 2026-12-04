@@ -127,14 +127,14 @@ static void test_project_and_writer() {
         CHECK(project_from_json(js, q, err));
         CHECK(q.packages["SOIC-8"].mach.nozzle == 506 && q.packages["SOIC-8"].mach_assigned && q.packages["C0603"].mach.empty());
     }
-    // a reference with no part number is placed with no component: its package name never becomes a component
+    // a reference with no part number: its package name never becomes a component; R28: placeholder part "???"
     { Component b; b.ref = "R99"; b.pos = {30, 10}; b.cad_pos = b.pos; b.package = "C0603"; b.assigned_point = 0; p.add_component(b); }
     MachineJob j; std::string err;
     CHECK(build_machine_job(p, 0, j, err));
     for (auto& x : j.parts) CHECK(x.part != "C0603" && !x.part.empty());
     {
         bool blank = false;
-        for (auto& pl : j.placements) if (pl.ref == "R99") blank = pl.part.empty();
+        for (auto& pl : j.placements) if (pl.ref == "R99") blank = pl.part == "???";
         CHECK(blank);
         std::vector<uint8_t> b2;
         juki::HlcParsed h2;

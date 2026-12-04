@@ -10,7 +10,6 @@
 //   5. hard offset added
 // Angles: export_angle() only (specs/ANGLES.md §5).
 // ============================================================================
-#include <set>
 #include "machine_job.h"
 #include "project.h"
 #include "plot_align.h"
@@ -20,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <set>
 
 namespace pcbp {
 
@@ -236,6 +236,16 @@ bool build_machine_job(const Project& prj, int point_index, MachineJob& job, std
 
     std::map<std::string, JobPart> parts;
     int fid_n = 0;
+    // R28: placeholders for blank references / missing part numbers
+    auto trim_ws = [](std::string t) {
+        while (!t.empty() && (unsigned char)t.back() <= ' ') t.pop_back();
+        size_t i = 0; while (i < t.size() && (unsigned char)t[i] <= ' ') ++i;
+        return t.substr(i);
+    };
+    int blank_ref_n = 0;
+    std::set<std::string> used_refs;
+    for (auto& o : prj.comps) if (!o.ref.empty()) used_refs.insert(o.ref);
+    std::map<std::string, std::string> unknown_part;   // package -> placeholder part name
     job.no_marks = ms.no_marks;
     // R24a (user v23, replaces AUDIT_V20 "strictly this side"): fiducials are normally pass-through holes / pads at
     // the same physical spot on both sides. A side with its OWN fiducials uses only those. A side without any takes
@@ -288,17 +298,37 @@ bool build_machine_job(const Project& prj, int point_index, MachineJob& job, std
             continue;
         }
         if (c.feature != Feature::Component || c.assigned_point != point_index) continue;
+        // R28: never write a blank reference or part name. Readers (TTP board viewer, JUKI HLC) resolve an
+        // unlinked placement to component #0, so a blank part showed as the first part of the program.
+        //  - blank reference (or Allegro's "no_refdes+N") -> "#1", "#2"... (placement order, skipping names in use)
+        //  - no part number  -> placeholder part "???" (one per package: "???", "???-2"... so each keeps its
+        //    own package data); a BOM DNP is "DNP" (R27)
+        std::string ref = c.ref;
+        // Allegro names a part with no reference "no_refdes+N": a blank reference too (and JUKI's 5-character
+        // reference field cut all of them to the same "no_re")
+        if (trim_ws(ref).empty() || ref.rfind("no_refdes", 0) == 0) {
+            do ref = "#" + std::to_string(++blank_ref_n); while (used_refs.count(ref));
+            used_refs.insert(ref);
+        }
+        const bool bom_dnp = c.dnp && c.number.empty();
+        const std::string pkg_name = pk ? pk->name : c.package;
+        std::string part = c.number;
+        if (bom_dnp) part = kDnpPart;
+        else if (trim_ws(part).empty()) {
+            auto f = unknown_part.find(pkg_name);
+            if (f == unknown_part.end()) {
+                const std::string nm = unknown_part.empty() ? std::string(kUnknownPart) : std::string(kUnknownPart) + "-" + std::to_string(unknown_part.size() + 1);
+                f = unknown_part.emplace(pkg_name, nm).first;
+            }
+            part = f->second;
+        }
         for (int im : imgs) {
             JobPlacement p;
-            p.ref = c.ref;
-            // a reference without a part number stays blank: the package name is not a component ("???" from the
-            // BOM is a real part number and is kept as such)
-            // R27: a BOM DNP (no part number) is written as the placeholder part "DNP", not skipped / left out.
-            // A machine-program skip flag (DNP with its part number, JUKI import) keeps its part and the flag.
-            const bool bom_dnp = c.dnp && c.number.empty();
-            p.part = bom_dnp ? std::string(kDnpPart) : c.number;
-            p.package = pk ? pk->name : c.package;
-            p.description = bom_dnp ? std::string("Do not populate") : pn ? pn->description : std::string();
+            p.ref = ref;
+            p.part = part;
+            p.package = pkg_name;
+            p.description = bom_dnp ? std::string("Do not populate") : pn ? pn->description
+                          : part != c.number ? "No part number (" + pkg_name + ")" : std::string();
             // One coordinate set and one rotation: use_cad_coords / force_angle_calc and any
             // legacy machine angle are kept only so legacy projects round-trip (ANGLES.md §5).
             const Vec2 q = xf_point(prj.image_xform(im).apply(place_point(prj, c, pk, ms)), ms, origin);   // R25: centre of the lands, not the footprint origin
@@ -537,7 +567,7 @@ std::vector<ExportIssue> validate_for_export(const Project& prj, int pi) {
         if (c.feature != Feature::Component || c.assigned_point != pi) continue;
         ++n;
         if (++refs[c.ref] == 2) E(ExportIssue::Error, c.ref, "Duplicate reference designator in this program.");
-        if (c.ref.empty()) E(ExportIssue::Error, "", "Placement without reference designator.");
+        if (c.ref.empty()) E(ExportIssue::Warning, "", "Placement without reference designator: written as #1, #2...");
         if (!std::isfinite(c.rot) || !std::isfinite(c.pos.x) || !std::isfinite(c.pos.y))
             E(ExportIssue::Error, c.ref, "Invalid position or rotation.");
         if (c.package.empty() && c.number.empty()) E(ExportIssue::Error, c.ref, "No part number or package: the placement has no component.");
@@ -551,8 +581,9 @@ std::vector<ExportIssue> validate_for_export(const Project& prj, int pi) {
             }
         }
         switch (comp_state(c)) {   // BOM reconciliation (P1-04)
-            case CompState::Unassigned: E(ExportIssue::Warning, c.ref, "No part number (BOM unresolved): written with the package name '" + c.package + "' as part."); break;
-            case CompState::Orphan: E(ExportIssue::Warning, c.ref, "Not in the BOM but placed."); break;
+            case CompState::Unassigned: E(ExportIssue::Warning, c.ref, "No part number (BOM unresolved): written as placeholder part \"???\" (" + c.package + ")."); break;
+            case CompState::Orphan: E(ExportIssue::Warning, c.ref, c.number.empty() ? "Not in the BOM but placed: written as placeholder part \"???\" (" + c.package + ")."
+                                                                                  : "Not in the BOM but placed."); break;
             case CompState::Dnp: E(ExportIssue::Info, c.ref, c.number.empty() ? "DNP: written as part \"DNP\"." : "DNP: written with the skip flag."); break;
             default: break;
         }
