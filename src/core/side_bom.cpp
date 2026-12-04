@@ -75,7 +75,7 @@ SideBom build_side_bom(const Project& p) {
 
     // ---- collect
     std::map<std::string, SideBomLine> per[2];          // key: part (or "???\x01package")
-    std::map<std::string, SideBomLine> dnp, tht;
+    std::map<std::string, SideBomLine> dnp;
     for (auto& c : p.comps) {
         if (c.feature != Feature::Component) continue;
         const int s = side_of(c);
@@ -85,12 +85,10 @@ SideBom build_side_bom(const Project& p) {
         const std::string pkg = pk ? pk->name : c.package;
         const std::string number = trimmed(c.number);
         const bool bom_dnp = c.dnp && number.empty();
-        if (pk && !pk->smt) {   // through-hole: not an SMT bin
+        const bool th = pk && !pk->smt;
+        if (th && number.empty() && !c.dnp) {   // mounting hole / mechanical: nothing to kit
             --out.sides[s].placements;
-            if (number.empty()) { ++out.mech_skipped; continue; }   // mounting hole, mechanical
-            SideBomLine& l = tht[number];
-            if (l.refs.empty()) { l.part = number; l.package = pkg; if (pn) { l.description = pn->description; l.manufacturer = pn->manufacturer; l.manf_pn = pn->manf_pn; } }
-            l.refs.push_back(c.ref);
+            ++out.mech_skipped;
             continue;
         }
         if (bom_dnp || c.bom_state == BomState::Dnp) {
@@ -106,6 +104,7 @@ SideBom build_side_bom(const Project& p) {
         if (l.refs.empty()) {
             l.part = unknown ? "???" : number;
             l.unknown = unknown;
+            l.through_hole = th;
             l.package = pkg;
             if (pn) { l.description = pn->description; l.manufacturer = pn->manufacturer; l.manf_pn = pn->manf_pn; }
             if (unknown) l.description = "No part number (" + pkg + ")";
@@ -135,7 +134,6 @@ SideBom build_side_bom(const Project& p) {
     }
     std::sort(out.both.begin(), out.both.end(), [](const SideBomLine& a, const SideBomLine& b) { return nat_less(a.part, b.part); });
     for (auto& [k, l] : dnp) { std::sort(l.refs.begin(), l.refs.end(), nat_less); out.dnp.push_back(l); }
-    for (auto& [k, l] : tht) { std::sort(l.refs.begin(), l.refs.end(), nat_less); out.not_smt.push_back(l); }
     std::sort(out.dnp.begin(), out.dnp.end(), [](const SideBomLine& a, const SideBomLine& b) { return nat_less(a.refs.front(), b.refs.front()); });
     return out;
 }
@@ -199,7 +197,7 @@ int list_sheet(Book& b, const Styles& st, const std::string& name, const std::st
     for (auto& s : info) put(ws, r++, 0, s, st.info);
     ++r;
     const int head = r;
-    std::vector<std::string> cols = {"#", "Part number", "Description", "Manufacturer", "MPN", "Package", "Qty", "References"};
+    std::vector<std::string> cols = {"#", "Part number", "Type", "Description", "Manufacturer", "MPN", "Package", "Qty", "References"};
     if (show_other) cols.push_back(other_col);
     cols.push_back("Kitted");
     for (size_t c = 0; c < cols.size(); ++c) put(ws, r, (int)c, cols[c], st.head);
@@ -210,6 +208,7 @@ int list_sheet(Book& b, const Styles& st, const std::string& name, const std::st
         int c = 0;
         put_num(ws, r, c++, ++n, st.cell_num);
         put(ws, r, c++, l.part, cs);
+        put(ws, r, c++, l.through_hole ? "TH" : "SMT", st.cell_num);
         put(ws, r, c++, l.description, cw);
         put(ws, r, c++, l.manufacturer, cs);
         put(ws, r, c++, l.manf_pn, cs);
@@ -225,7 +224,7 @@ int list_sheet(Book& b, const Styles& st, const std::string& name, const std::st
         ++r;
     }
     put(ws, r + 1, 0, std::to_string(lines.size()) + " line(s), " + std::to_string(total) + " placement(s)", st.info);
-    const double widths[] = {5, 22, 38, 18, 22, 18, 6, 46, 10, 8};
+    const double widths[] = {5, 22, 6, 38, 18, 22, 18, 6, 46, 10, 8};
     for (size_t c = 0; c < cols.size(); ++c) {
         double w = widths[std::min(c, sizeof widths / sizeof widths[0] - 1)];
         if (cols[c] == "Kitted") w = 8;
@@ -263,10 +262,6 @@ std::vector<uint8_t> side_bom_xlsx(const SideBom& sb, const std::string& generat
                                          "Qty = Side 1 placements; Other side = Side 2 placements. References are Side 1.", basis};
         list_sheet(b, st, "Both sides", "Parts on both sides", info, sb.both, "Side 2 qty", true, foot);
     }
-    if (!sb.not_smt.empty()) {
-        std::vector<std::string> info = {job + " - through-hole parts (not in the SMT side lists)", basis};
-        list_sheet(b, st, "Through-hole", "Through-hole parts", info, sb.not_smt, "", false, foot);
-    }
     if (!sb.dnp.empty()) {
         std::vector<std::string> info = {job + " - do not populate (not kitted)", basis};
         list_sheet(b, st, "DNP", "Do not populate", info, sb.dnp, "", false, foot);
@@ -283,13 +278,13 @@ std::string side_bom_csv(const SideBom& sb) {
         for (char c : x) { if (c == '"') r += '"'; r += c; }
         return r + "\"";
     };
-    std::string o = "Side,Part number,Description,Manufacturer,MPN,Package,Qty,References,Other side\r\n";
+    std::string o = "Side,Part number,Type,Description,Manufacturer,MPN,Package,Qty,References,Other side\r\n";
     for (auto& g : sb.sides)
         for (auto& l : g.lines)
-            o += q(g.title()) + "," + q(l.part) + "," + q(l.description) + "," + q(l.manufacturer) + "," + q(l.manf_pn) + "," + q(l.package) + "," +
+            o += q(g.title()) + "," + q(l.part) + "," + (l.through_hole ? "TH" : "SMT") + "," + q(l.description) + "," + q(l.manufacturer) + "," + q(l.manf_pn) + "," + q(l.package) + "," +
                  std::to_string(l.refs.size()) + "," + q(sheet::compress_refs(l.refs, " ")) + "," + (l.other_side_qty ? std::to_string(l.other_side_qty) : "") + "\r\n";
     for (auto& l : sb.dnp)
-        o += "DNP," + q(l.part) + "," + q(l.description) + ",,," + q(l.package) + "," + std::to_string(l.refs.size()) + "," +
+        o += "DNP," + q(l.part) + ",," + q(l.description) + ",,," + q(l.package) + "," + std::to_string(l.refs.size()) + "," +
              q(sheet::compress_refs(l.refs, " ")) + ",\r\n";
     return o;
 }
