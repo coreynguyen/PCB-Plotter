@@ -29,6 +29,11 @@ static Project make() {
     add("C3", 5, Side::Bottom, "CAP-100N"); add("R1", 6, Side::Bottom, "RES-10K"); add("R2", 7, Side::Bottom, "RES-10K");
     add("R7", 8, Side::Bottom, "");                                   // not in the BOM
     Component* d = add("C9", 9, Side::Bottom, ""); d->dnp = true; d->bom_state = BomState::Dnp;
+    Package th; th.name = "HDR-2"; th.smt = false; th.pads = {Pad{{0, 0}, 1.7, 1.7}, Pad{{2.54, 0}, 1.7, 1.7}};
+    p.packages["HDR-2"] = th;
+    PartNumber hd; hd.number = "HDR-1X2"; p.parts[hd.number] = hd;
+    Component j; j.ref = "J1"; j.pos = {20, 5}; j.package = "HDR-2"; j.number = "HDR-1X2"; j.side = Side::Top; p.add_component(j);
+    Component mh; mh.ref = "MT1"; mh.pos = {30, 5}; mh.package = "HDR-2"; mh.side = Side::Top; p.add_component(mh);   // hole, no P/N
     Component f; f.ref = "FID1"; f.feature = Feature::Fiducial; p.add_component(f);
     return p;
 }
@@ -50,6 +55,7 @@ int main() {
         CHECK(b.dnp.size() == 1 && b.dnp[0].refs[0] == "C9");
         CHECK(b.both.size() == 1 && b.both[0].part == "CAP-100N" && b.both[0].other_side_qty == 1);
         CHECK(b.basis.find("component side") != std::string::npos);
+        CHECK(b.not_smt.size() == 1 && b.not_smt[0].part == "HDR-1X2" && b.mech_skipped == 1);   // R28: through-hole apart
     }
     {   // linked pair: Side 1 = the upper layer, even when it is the bottom of the board
         Project p = make();
@@ -71,9 +77,9 @@ int main() {
         sheet::Book back;
         std::string err;
         CHECK(io::xlsx_read(x, back, err));
-        CHECK(back.sheet_count() == 4);
+        CHECK(back.sheet_count() == 5);
         CHECK(back.sheets[0].name == "Side 1 (Bottom)" && back.sheets[1].name == "Side 2 (Top)" &&
-              back.sheets[2].name == "Both sides" && back.sheets[3].name == "DNP");
+              back.sheets[2].name == "Both sides" && back.sheets[3].name == "Through-hole" && back.sheets[4].name == "DNP");
         bool found = false;
         for (int r = 0; r < back.sheets[1].nrows(); ++r)
             if (back.display_text(1, r, 1) == "CAP-100N") found = back.display_text(1, r, 7) == "C1, C2, C10" || back.display_text(1, r, 7).find("C1") == 0;

@@ -75,7 +75,7 @@ SideBom build_side_bom(const Project& p) {
 
     // ---- collect
     std::map<std::string, SideBomLine> per[2];          // key: part (or "???\x01package")
-    std::map<std::string, SideBomLine> dnp;
+    std::map<std::string, SideBomLine> dnp, tht;
     for (auto& c : p.comps) {
         if (c.feature != Feature::Component) continue;
         const int s = side_of(c);
@@ -85,6 +85,14 @@ SideBom build_side_bom(const Project& p) {
         const std::string pkg = pk ? pk->name : c.package;
         const std::string number = trimmed(c.number);
         const bool bom_dnp = c.dnp && number.empty();
+        if (pk && !pk->smt) {   // through-hole: not an SMT bin
+            --out.sides[s].placements;
+            if (number.empty()) { ++out.mech_skipped; continue; }   // mounting hole, mechanical
+            SideBomLine& l = tht[number];
+            if (l.refs.empty()) { l.part = number; l.package = pkg; if (pn) { l.description = pn->description; l.manufacturer = pn->manufacturer; l.manf_pn = pn->manf_pn; } }
+            l.refs.push_back(c.ref);
+            continue;
+        }
         if (bom_dnp || c.bom_state == BomState::Dnp) {
             const std::string key = number.empty() ? "DNP\x01" + pkg : number;
             SideBomLine& l = dnp[key];
@@ -127,6 +135,7 @@ SideBom build_side_bom(const Project& p) {
     }
     std::sort(out.both.begin(), out.both.end(), [](const SideBomLine& a, const SideBomLine& b) { return nat_less(a.part, b.part); });
     for (auto& [k, l] : dnp) { std::sort(l.refs.begin(), l.refs.end(), nat_less); out.dnp.push_back(l); }
+    for (auto& [k, l] : tht) { std::sort(l.refs.begin(), l.refs.end(), nat_less); out.not_smt.push_back(l); }
     std::sort(out.dnp.begin(), out.dnp.end(), [](const SideBomLine& a, const SideBomLine& b) { return nat_less(a.refs.front(), b.refs.front()); });
     return out;
 }
@@ -253,6 +262,10 @@ std::vector<uint8_t> side_bom_xlsx(const SideBom& sb, const std::string& generat
         std::vector<std::string> info = {job + " - parts used on both sides: split the stock between the two bins",
                                          "Qty = Side 1 placements; Other side = Side 2 placements. References are Side 1.", basis};
         list_sheet(b, st, "Both sides", "Parts on both sides", info, sb.both, "Side 2 qty", true, foot);
+    }
+    if (!sb.not_smt.empty()) {
+        std::vector<std::string> info = {job + " - through-hole parts (not in the SMT side lists)", basis};
+        list_sheet(b, st, "Through-hole", "Through-hole parts", info, sb.not_smt, "", false, foot);
     }
     if (!sb.dnp.empty()) {
         std::vector<std::string> info = {job + " - do not populate (not kitted)", basis};
