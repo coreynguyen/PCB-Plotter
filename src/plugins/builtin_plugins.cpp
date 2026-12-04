@@ -2018,7 +2018,7 @@ void register_builtin_plugins(PluginRegistry& r) {
 
     // ---- Centroid ----
     {
-        PluginInfo i = make_info("centroid", "ASCII centroid (XY)", K::Importer, {"txt", "csv", "pos", "xy", "mnt"}, "Centroid");
+        PluginInfo i = make_info("centroid", "ASCII centroid (XY)", K::Importer, {"txt", "csv", "pos", "xy", "mnt", "100"}, "Centroid");
         i.options = {opt_enum_def("units", "Units", {"auto", "mil", "inch", "mm"}, "auto"),
                      opt_enum_def("mode", "Mode", {"replace", "merge", "fusion"}, "merge",
                                   "fusion = attach references to already digitized components"),

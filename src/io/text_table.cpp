@@ -215,7 +215,9 @@ std::vector<std::string> map_fixed_header(const std::string& hdr, const std::vec
 bool read_text_table(const std::string& text, const TextTableOptions& opt,
                      TextTable& out, std::string& err) {
     out = TextTable{};
-    auto raw = split_lines(text);
+    std::string lxy;
+    const bool auto_layout = opt.delim == Delim::Auto && opt.skip_lines == 0 && opt.header < 0 && opt.fixed_cuts.empty();
+    auto raw = split_lines(auto_layout && normalize_labeled_xy(text, lxy) ? lxy : text);
     std::vector<Line> data;          // non-comment, non-blank
     std::vector<Line> comments;
     // index into comments of the last non-empty comment before the first data line
@@ -465,6 +467,97 @@ bool read_text_table_file(const std::string& path, const TextTableOptions& opt,
     std::string text;
     if (!read_file(path, text, err)) return false;
     return read_text_table(text, opt, out, err);
+}
+
+// ---------------------------------------------------------------------------
+// Labelled XY lists ("REF X n Y n [rot] [name]")
+// ---------------------------------------------------------------------------
+namespace {
+
+bool lxy_ws(char c) { return c == ' ' || c == '\t'; }
+
+// Number at s[i..]: optional sign, digits, optional fraction. Advances i.
+bool lxy_num(const std::string& s, size_t& i, std::string& v) {
+    size_t j = i;
+    if (j < s.size() && (s[j] == '+' || s[j] == '-')) ++j;
+    size_t d0 = j;
+    while (j < s.size() && std::isdigit((unsigned char)s[j])) ++j;
+    if (j < s.size() && s[j] == '.') { ++j; while (j < s.size() && std::isdigit((unsigned char)s[j])) ++j; }
+    if (j == d0 || (j == d0 + 1 && s[d0] == '.')) return false;
+    if (j < s.size() && !lxy_ws(s[j])) return false;
+    v = s.substr(i, j - i);
+    i = j;
+    return true;
+}
+
+// One line -> fields {ref, x, y, rot, name}. The reference is the text before
+// the first 'X' that is followed by blanks, a number, blanks, 'Y', blanks and a
+// number, so "X2  X  3386 Y ..." and "ALTU1X  3472 Y ..." both split correctly.
+bool lxy_line(const std::string& line, std::vector<std::string>& f) {
+    size_t a = 0;
+    while (a < line.size() && lxy_ws(line[a])) ++a;
+    for (size_t k = a + 1; k < line.size(); ++k) {
+        if (line[k] != 'X' && line[k] != 'x') continue;
+        size_t i = k + 1;
+        if (i >= line.size() || !lxy_ws(line[i])) continue;
+        while (i < line.size() && lxy_ws(line[i])) ++i;
+        std::string x, y, r;
+        if (!lxy_num(line, i, x)) continue;
+        while (i < line.size() && lxy_ws(line[i])) ++i;
+        if (i >= line.size() || (line[i] != 'Y' && line[i] != 'y')) continue;
+        ++i;
+        if (i >= line.size() || !lxy_ws(line[i])) continue;
+        while (i < line.size() && lxy_ws(line[i])) ++i;
+        if (!lxy_num(line, i, y)) continue;
+        std::string ref = line.substr(a, k - a);
+        while (!ref.empty() && lxy_ws(ref.back())) ref.pop_back();
+        if (ref.empty() || ref.find_first_of(" \t,;") != std::string::npos) return false;
+        while (i < line.size() && lxy_ws(line[i])) ++i;
+        size_t ri = i;
+        if (lxy_num(line, ri, r)) i = ri; else r.clear();
+        while (i < line.size() && lxy_ws(line[i])) ++i;
+        std::string name = line.substr(i);
+        while (!name.empty() && (lxy_ws(name.back()) || name.back() == '\r')) name.pop_back();
+        if (name == "Missing" || name == "MISSING" || name == "missing") name.clear();
+        f = {ref, x, y, r, name};
+        return true;
+    }
+    return false;
+}
+
+std::string lxy_csv(const std::string& s) {
+    if (s.find_first_of(",\"") == std::string::npos) return s;
+    std::string o = "\"";
+    for (char c : s) { if (c == '"') o += '"'; o += c; }
+    return o + "\"";
+}
+
+} // namespace
+
+bool normalize_labeled_xy(const std::string& text, std::string& out, int* rows) {
+    std::vector<std::vector<std::string>> recs;
+    int nonblank = 0;
+    size_t p = 0;
+    while (p < text.size()) {
+        size_t e = text.find('\n', p);
+        if (e == std::string::npos) e = text.size();
+        std::string l = text.substr(p, e - p);
+        p = e + 1;
+        while (!l.empty() && (l.back() == '\r' || lxy_ws(l.back()))) l.pop_back();
+        if (l.find_first_not_of(" \t\x1a") == std::string::npos) continue;
+        ++nonblank;
+        std::vector<std::string> f;
+        if (lxy_line(l, f)) recs.push_back(std::move(f));
+    }
+    if (recs.size() < 2 || recs.size() * 5 < (size_t)nonblank * 4) return false;
+    std::string o = "Reference,X,Y,Rotation,Part Number\n";
+    for (auto& f : recs) {
+        for (size_t i = 0; i < f.size(); ++i) { if (i) o += ','; o += lxy_csv(f[i]); }
+        o += '\n';
+    }
+    out = std::move(o);
+    if (rows) *rows = (int)recs.size();
+    return true;
 }
 
 } // namespace pcbp::io

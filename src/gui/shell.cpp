@@ -236,6 +236,17 @@ void activate_view(const app::DocPtr& d, ViewKind k) {
     }
 }
 
+// v28: Ctrl+<n>: open bottom tab n (Data returns to its last sub-tab, like a click)
+void goto_tab_group(int ti) {
+    auto& g = tab_groups();
+    DocUI* u = active_docui();
+    if (!u || ti < 0 || ti >= (int)g.size()) return;
+    if (tab_group_of(u->active) == ti) return;
+    ViewKind target = g[ti].first;
+    if (g[ti].members.size() > 1) { auto it = g_review_last.find(u->doc.get()); if (it != g_review_last.end()) target = it->second; }
+    activate_view(u->doc, target);
+}
+
 void zoom_extents_doc(const app::DocPtr& d) {
     defer([d]() {
         for (auto& x : g_docs) if (x->doc == d) {
@@ -1120,7 +1131,7 @@ static bool frame_cmd(int id) {
         std::wstring p = s.dir_centroid;
         if (const wchar_t* tf = _wgetenv(L"PCBP_TEST_IMPORT")) { if (dlg_import_centroid(h, *d, tf, id == ID_BOARD_FUSION)) { ensure_board_frame(*d, true); d->changed(ui::CH_ALL); } return true; }   // automation
         if (ui::open_file_dialog(h, id == ID_BOARD_FUSION ? L"Reference Fusion (centroid file)" : L"Import Pick && Place / Centroid File",
-                                 {{L"Text / CSV", L"*.txt;*.csv;*.pos;*.xy;*.mnt;*.prn;*.rep;*.tsv"}, {L"All files", L"*.*"}}, p))
+                                 {{L"Text / CSV", L"*.txt;*.csv;*.pos;*.xy;*.mnt;*.100;*.prn;*.rep;*.tsv"}, {L"All files", L"*.*"}}, p))
             if (dlg_import_centroid(h, *d, p, id == ID_BOARD_FUSION)) { ensure_board_frame(*d, true); d->changed(ui::CH_ALL); }
     } return true;
     case ID_IMPORT_BOARD_IMAGE: if (need()) cmd_import_board_image(h, *d); return true;
@@ -2318,6 +2329,10 @@ static void draw_view_tabs(DocUI* u, float h, float W) {
     ImGui::PushFont(g_font_bold);
     for (auto& g : groups) tabw = std::max(tabw, ImGui::CalcTextSize(g.name).x + S(46));
     ImGui::PopFont();
+    // v28: keyboard hint (Ctrl+1 .. Ctrl+7) in small dim text at the right of each tab
+    const float hint_sz = std::round(ImGui::GetFontSize() * 0.74f);
+    const float hint_w = g_font->CalcTextSizeA(hint_sz, FLT_MAX, 0, "Ctrl+7").x;
+    tabw += hint_w + S(6);
     for (int ti = 0; ti < (int)groups.size(); ++ti) {
         const TabGroup& G = groups[ti];
         const int k = (int)G.first;
@@ -2334,7 +2349,9 @@ static void draw_view_tabs(DocUI* u, float h, float W) {
         bool clicked = ImGui::InvisibleButton("vt", ImVec2(w, b.y - a.y));
         bool hov = ImGui::IsItemHovered();
         if (hov && !act) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        if (hov) { std::string tip = std::string(name) + ": " + G.tip + "\n(Ctrl+Tab / Ctrl+Shift+Tab to cycle)"; tooltip(tip.c_str()); }
+        char hint[16];
+        std::snprintf(hint, sizeof hint, "Ctrl+%d", ti + 1);
+        if (hov) { std::string tip = std::string(name) + ": " + G.tip + "\n(" + hint + " opens it; Ctrl+Tab / Ctrl+Shift+Tab to cycle)"; tooltip(tip.c_str()); }
         ImGui::PopID();
         const float hv = anim(ImGui::GetID("vtab") + (ImGuiID)k, hov ? 1.f : 0.f, 18.f);
         const float ac = anim(ImGui::GetID("vtabact") + (ImGuiID)k, act ? 1.f : 0.f, 14.f);
@@ -2350,8 +2367,10 @@ static void draw_view_tabs(DocUI* u, float h, float W) {
         icon_draw(dl, G.members.size() > 1 ? ui::Icon::Check : kViewIcons[k], ic, is, act ? 1.f : 0.85f);
         if (ac > 0.02f) { float cx = (a.x + b.x) * 0.5f, hw = (b.x - a.x - S(16)) * 0.5f * ac; dl->AddRectFilled(ImVec2(cx - hw, b.y - S(4)), ImVec2(cx + hw, b.y - S(1)), acc, S(2)); }
         if (act) ImGui::PushFont(g_font_bold);
-        dl->AddText(ImVec2(a.x + S(34) + (w - S(46) - ts.x) * 0.5f, a.y + (b.y - a.y - ts.y) * 0.5f), act ? t.text : t.text_dim, name);
+        dl->AddText(ImVec2(a.x + S(34) + (w - S(52) - hint_w - ts.x) * 0.5f, a.y + (b.y - a.y - ts.y) * 0.5f), act ? t.text : t.text_dim, name);
         if (act) ImGui::PopFont();
+        if (ti < 9) dl->AddText(g_font, hint_sz, ImVec2(b.x - S(7) - hint_w, a.y + (b.y - a.y - hint_sz) * 0.5f + S(1)),
+                                (t.text_dim & 0x00FFFFFF) | ((ImU32)(act ? 200 : 140) << 24), hint);
         if (clicked && !act) {
             ViewKind target = (ViewKind)k;
             if (G.members.size() > 1) { auto it = g_review_last.find(u->doc.get()); if (it != g_review_last.end()) target = it->second; }
@@ -3362,6 +3381,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             case 'R': id = ID_MFG_CHECK; break; case 'W': id = shift ? ID_WIN_CLOSE_ALL : ID_FILE_CLOSE; break;
             case VK_TAB: id = shift ? ID_VIEW_PREV_TAB : ID_VIEW_NEXT_TAB; break;
             }
+            // v28: Ctrl+1 .. Ctrl+7 = bottom tabs in their order (hint drawn on each tab)
+            const int digit = (w >= '1' && w <= '9') ? (int)(w - '1') : (w >= VK_NUMPAD1 && w <= VK_NUMPAD9) ? (int)(w - VK_NUMPAD1) : -1;
+            if (!shift && digit >= 0 && digit < (int)tab_groups().size()) { defer([digit]() { goto_tab_group(digit); }); return 0; }
         } else if (w == VK_DELETE) id = ID_EDIT_DELETE;
         else if (w == VK_F1) id = ID_HELP_CONTENTS;
         else if (w == VK_F12) { perf_overlay_toggle(); return 0; }

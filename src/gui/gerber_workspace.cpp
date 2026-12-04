@@ -622,6 +622,10 @@ private:
     // R28: pad centres of layer li inside a world quad, recognised like Add from Pads (flashes, regions and
     // pads drawn with strokes / fills); flashes-only reading as the fallback. Visible objects only.
     std::vector<Vec2> pad_centres_in(int li, const std::vector<Vec2>& quad);
+    std::vector<Pad> pads_in(int li, const std::vector<Vec2>& quad);   // board coords (pos, w/h, board rot)
+    void glow_pad(ImDrawList* dl, const Pad& b, bool pin1 = false);     // selected-pad look (fill + halo + edge)
+    int side_pad_layer(int side);                                        // 0 top / 1 bottom: paste, else outer copper
+    void wz_auto_build();                                                // pads at every centroid (core build_packages_at_centroids)
     dz::DigitizeOptions dopt() const;
     std::vector<int> used_pads();
     std::vector<Pad> world_pads(const std::vector<Pad>& local, int layer) const;
@@ -835,6 +839,7 @@ private:
         ImVec2 card_off{0, 0};            // the card is movable (drag its title)
         int applied = 0;                  // Applies in this session (Undo last)
         std::vector<GhostPlacement> ghosts;
+        std::map<std::pair<int, int>, std::vector<Pad>> shapes;   // (comp, image) -> boxed pads (board coords), for the glow
     } pa_;
     std::vector<Vec2> pa_cad_pads() const;
     void pa_refit();
@@ -842,7 +847,7 @@ private:
     void pa_apply();
     void enter_plot_align();
     int pa_hit(Vec2 w, double tol, int& image) const;
-    void pa_reset() { pa_.refs.clear(); pa_.ok = false; pa_.ghosts.clear(); pa_.why.clear(); }
+    void pa_reset() { pa_.refs.clear(); pa_.ok = false; pa_.ghosts.clear(); pa_.why.clear(); pa_.shapes.clear(); }
     void pa_global(double rot, bool mirror);
     void draw_pa_overlay(ImDrawList* dl);
     void draw_pa_card();
@@ -4299,20 +4304,60 @@ void GerberWorkspace::pa_refit() {
     if (pa_.ok) pa_.ghosts = preview_placements(doc->prj, pa_.fit.T);
 }
 
-std::vector<Vec2> GerberWorkspace::pad_centres_in(int li, const std::vector<Vec2>& quad) {
-    std::vector<Vec2> out;
+std::vector<Pad> GerberWorkspace::pads_in(int li, const std::vector<Vec2>& quad) {
+    std::vector<Pad> out;
     const gb::Layer* L = glayer(li);
     if (!L) return out;
     if (li == act_ && ensure_ps()) {
-        for (const Pad& pd : io::padset_board_pads(ps_, lx(li), quad)) out.push_back(pd.pos);
+        out = io::padset_board_pads(ps_, lx(li), quad);
     } else {
         dz::DigitizeOptions o = dopt();
         o.hidden_dcodes = doc->prj.layers[li].hidden_dcodes;
         const dz::PadSet ps = dz::extract_pads(*L, o);
-        for (const Pad& pd : io::padset_board_pads(ps, lx(li), quad)) out.push_back(pd.pos);
+        out = io::padset_board_pads(ps, lx(li), quad);
     }
-    if (out.empty()) out = io::gerber_pad_centres(*L, lx(li), quad, [&](int oi) { return obj_visible(li, oi); });
+    if (out.empty())
+        for (const Vec2 c : io::gerber_pad_centres(*L, lx(li), quad, [&](int oi) { return obj_visible(li, oi); })) {
+            Pad d; d.pos = c; d.w = d.h = 0.4; d.shape = PadShape::Round; out.push_back(d);
+        }
     return out;
+}
+
+std::vector<Vec2> GerberWorkspace::pad_centres_in(int li, const std::vector<Vec2>& quad) {
+    std::vector<Vec2> out;
+    for (const Pad& d : pads_in(li, quad)) out.push_back(d.pos);
+    return out;
+}
+
+void GerberWorkspace::glow_pad(ImDrawList* dl, const Pad& b, bool pin1) {
+    const ui::Palette& P = ui::pal();
+    const ImU32 fill = col32(P.selection, 0.70f), halo = IM_COL32(255, 255, 255, 230), edge = pin1 ? col32(P.origin) : col32(P.selection);
+    if (b.shape == PadShape::Round || b.shape == PadShape::Octagon) {
+        const ImVec2 c = w2s(b.pos), e = w2s(b.pos + Vec2{std::max(b.w, b.h) / 2, 0});
+        const float r = std::max(S(2.5f), std::hypot(e.x - c.x, e.y - c.y));
+        dl->AddCircleFilled(c, r, fill, 24);
+        dl->AddCircle(c, r, halo, 24, S(3.5f));
+        dl->AddCircle(c, r, edge, 24, S(1.8f));
+        return;
+    }
+    const Vec2 cs[4] = {{-b.w / 2, -b.h / 2}, {b.w / 2, -b.h / 2}, {b.w / 2, b.h / 2}, {-b.w / 2, b.h / 2}};
+    ImVec2 q[4];
+    for (int k = 0; k < 4; ++k) q[k] = w2s(b.pos + rotate(cs[k], b.rot));
+    dl->AddConvexPolyFilled(q, 4, fill);
+    dl->AddPolyline(q, 4, halo, ImDrawFlags_Closed, S(3.5f));
+    dl->AddPolyline(q, 4, edge, ImDrawFlags_Closed, S(1.8f));
+}
+
+int GerberWorkspace::side_pad_layer(int side) {
+    int copper = -1;
+    for (int i = 0; i < nlayers(); ++i) {
+        if (!glayer(i)) continue;
+        const GerberLayerRef& r = doc->prj.layers[i];
+        if ((r.side == Side::Bottom) != (side == 1)) continue;
+        if (r.role == LayerRole::Paste) return i;
+        if (r.role == LayerRole::Copper && layer_guess(r).side != 2 && copper < 0) copper = i;
+    }
+    return copper;
 }
 
 void GerberWorkspace::pa_rect(const BBox& w) {
@@ -4325,9 +4370,12 @@ void GerberWorkspace::pa_rect(const BBox& w) {
     if (li >= 0 && li != act_) set_active(li);
     const gb::Layer* L = glayer(li);
     if (!L) { gui::status("Select a Gerber layer in the list first (its pads are used)."); return; }
-    const auto pads = pad_centres_in(li, quad);
+    const std::vector<Pad> shp = pads_in(li, quad);
+    std::vector<Vec2> pads;
+    for (const Pad& d : shp) pads.push_back(d.pos);
     if (pads.empty()) { gui::status("No pads of " + doc->prj.layers[li].name + " inside the box (pick the paste or copper layer)."); return; }
     pa_.layer = li;
+    pa_.shapes[{pa_.ref, pa_.image}] = shp;
     AlignRef r = make_align_ref(doc->prj, pa_.ref, pa_.image, pads);
     bool replaced = false;
     for (auto& e : pa_.refs) if (e.comp == r.comp && e.image == r.image) { e = r; replaced = true; }
@@ -5398,6 +5446,36 @@ void GerberWorkspace::wz_build() {
     }
 }
 
+void GerberWorkspace::wz_auto_build() {
+    Project& p = doc->prj;
+    std::vector<Pad> side_pads[2];
+    std::string used;
+    for (int side = 0; side < 2; ++side) {
+        const int li = side_pad_layer(side);
+        if (li < 0) continue;
+        BBox b = layer_world_box(li);
+        if (b.empty()) continue;
+        b.inflate(1.0);
+        side_pads[side] = pads_in(li, io::box_quad(b));
+        used += (used.empty() ? "" : ", ") + p.layers[li].name + " (" + std::to_string(side_pads[side].size()) + " pads)";
+    }
+    if (side_pads[0].empty() && side_pads[1].empty()) {
+        gui::status("No paste or copper layer with pads: set the layer roles in the Layers list first.", ToastKind::Warning);
+        return;
+    }
+    doc->checkpoint("Build packages from Gerber pads");
+    const CentroidPadReport r = build_packages_at_centroids(p, side_pads[0], side_pads[1]);
+    doc->changed(ui::CH_GEOMETRY);
+    std::string left;
+    for (auto* v : {&r.off_centre, &r.no_pads})
+        for (auto& ref : *v) left += (left.empty() ? "" : " ") + ref;
+    wz_.result = r.summary() + " from " + used + "." + (left.empty() ? std::string() : " Box by hand: " + left);
+    undo_toast(r.summary() + "  \xC2\xB7  Ctrl+Z undoes");
+    wz_.built.clear();
+    wizard_resume(p);
+    wz_goto();
+}
+
 void GerberWorkspace::draw_wz_overlay(ImDrawList* dl) {
     if (tool_ != Tool::PkgWizard || wz_.need_align) return;
     const GTheme& T = th();
@@ -5421,26 +5499,16 @@ void GerberWorkspace::draw_wz_overlay(ImDrawList* dl) {
         const Component& c = p.comps[wz_.comp];
         const ImU32 cy = IM_COL32(255, 214, 10, 255);
         const ImVec2 s = w2s(c.pos);
-        dl->AddLine(ImVec2(s.x - S(14), s.y), ImVec2(s.x + S(14), s.y), cy, S(1.5f));
-        dl->AddLine(ImVec2(s.x, s.y - S(14)), ImVec2(s.x, s.y + S(14)), cy, S(1.5f));
-        // rotation arrow: placement 0 deg direction (+X of the package)
-        const Vec2 tip = p.comp_xform(c).apply({1.2, 0});
-        dl->AddLine(s, w2s(tip), cy, S(2));
+        dl->AddLine(ImVec2(s.x - S(9), s.y), ImVec2(s.x + S(9), s.y), cy, S(1.5f));
+        dl->AddLine(ImVec2(s.x, s.y - S(9)), ImVec2(s.x, s.y + S(9)), cy, S(1.5f));
+        for (auto& d : wz_.pads) glow_pad(dl, d);
         dl->AddText(ImVec2(s.x + S(10), s.y - S(30)), cy, (c.ref + "  " + wz_.pkg + "  rot " + digitize::fmt_mm(c.rot, 1) + "\xC2\xB0" + (c.side == Side::Bottom ? "  bottom" : "")).c_str());
         if (!wz_.pads.empty()) {   // preview of the built package placed back through the placement transform
             const Package pk = package_from_board_pads(wz_.pads, c);
             const Xform t = p.comp_xform(c);
-            for (auto& d : pk.pads) {
-                const Vec2 q = t.apply(d.pos);
-                dl->AddCircle(w2s(q), S(5), T.ok, 14, S(1.6f));
-                char b[8]; snprintf(b, sizeof b, "%d", d.pin);
-                dl->AddText(w2s(q) + ImVec2(S(5), S(2)), d.pin == 1 ? IM_COL32(255, 80, 80, 255) : T.ok, b);
-            }
+            for (auto& d : pk.pads)   // the pads glow already; only pin 1 is marked
+                if (d.pin == 1) dl->AddText(w2s(t.apply(d.pos)) + ImVec2(S(5), S(2)), IM_COL32(255, 80, 80, 255), "1");
         }
-    }
-    for (auto& d : wz_.pads) {
-        const ImVec2 s2 = w2s(d.pos);
-        dl->AddRect(ImVec2(s2.x - S(4), s2.y - S(4)), ImVec2(s2.x + S(4), s2.y + S(4)), IM_COL32(255, 140, 40, 255), 0, 0, S(1.6f));
     }
 }
 
@@ -5489,6 +5557,13 @@ void GerberWorkspace::draw_wz_card() {
             tooltip(t.c_str());
         }
     }
+    if (const int nt = centroid_pad_targets(p); nt > 0 && !wz_.need_align) {
+        const std::string bl = "Build from pads at every centroid (" + std::to_string(nt) + ")";
+        if (button(bl.c_str(), Icon::Check, true, ImVec2(-1, 0))) wz_auto_build();
+        tooltip("For every placement without a package (or with an unresolved one): takes the pads around its centroid on the "
+                "paste layer of its side (else the outer copper), builds the package relative to the centroid and rotation, and "
+                "shares it between equal patterns. Placements it cannot do alone are listed below to box by hand. Ctrl+Z undoes.");
+    }
     if (rep.unresolved) {
         if (button("Auto-resolve", Icon::Check, false, ImVec2(0, 0))) {
             doc->checkpoint("Auto-resolve packages");
@@ -5516,7 +5591,7 @@ void GerberWorkspace::draw_wz_card() {
         ImGui::SameLine();
         if (button("They line up", Icon::Check)) { p.plot_aligned = true; p.dirty = true; wz_.need_align = false; wz_goto(); }
         tooltip("Placement crosses sit on the pad groups of the Gerber: no alignment needed");
-    } else if (p.pkg_wizard.current.empty() && rep.unresolved == 0) {
+    } else if (p.pkg_wizard.current.empty() && rep.unresolved == 0 && centroid_pad_targets(p) == 0) {
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(T.ok), "Every package used by a placement has graphics.");
         ImGui::TextDisabled("Correct orientation / polarity markers in the Shapes tab.");
     } else {
@@ -5606,43 +5681,37 @@ void GerberWorkspace::test_r16b() {
 }
 
 // R17a (REVIEW_V16 §1): references, selection centres and the ghost preview of every placement at T
+// v28: kept simple. Boxed pads glow like any pad selection; the ghost preview shows where the placement pads
+// (or centroids) land; the pending reference is a small yellow cross with its name. No axis / vector clutter.
 void GerberWorkspace::draw_pa_overlay(ImDrawList* dl) {
     const GTheme& T = th();
     const Project& p = doc->prj;
-    const ImU32 cy = IM_COL32(255, 214, 10, 255), cg = IM_COL32(255, 140, 40, 255), cgh = IM_COL32(0, 220, 255, 255);
+    const ImU32 cy = IM_COL32(255, 214, 10, 255), gc = IM_COL32(0, 220, 255, 170);
     auto cross = [&](Vec2 w, float r, ImU32 c, float th) { const ImVec2 s = w2s(w); dl->AddLine(ImVec2(s.x - r, s.y), ImVec2(s.x + r, s.y), c, th); dl->AddLine(ImVec2(s.x, s.y - r), ImVec2(s.x, s.y + r), c, th); };
-    // ghosts: where every placement instance goes (pads, or centroid + 0 deg tick); mirrored ones dashed by a dot
     if (pa_.ok && pa_.preview) {
-        const ImU32 gc = (cgh & 0x00FFFFFF) | 0xB0000000;
         for (auto& g : pa_.ghosts) {
             const ImVec2 s = w2s(g.pos);
             if (s.x < pos_.x - 50 || s.y < pos_.y - 50 || s.x > pos_.x + size_.x + 50 || s.y > pos_.y + size_.y + 50) continue;
-            if (!g.pads.empty()) for (auto& q : g.pads) { const ImVec2 a = w2s(q); dl->AddRect(ImVec2(a.x - S(3), a.y - S(3)), ImVec2(a.x + S(3), a.y + S(3)), gc, 0, 0, S(1.3f)); }
-            cross(g.pos, S(5), gc, S(1.3f));
-            const double l = std::hypot(g.xdir.x, g.xdir.y);
-            if (l > 1e-9) dl->AddLine(s, w2s(g.pos + g.xdir * (1.0 / l)), gc, S(2));   // 0 deg direction (rotation feedback)
-            if (g.bottom) dl->AddCircle(s, S(7), gc, 12, S(1));                           // mirrored / bottom side
+            if (!g.pads.empty()) for (auto& q : g.pads) dl->AddCircle(w2s(q), S(3.5f), gc, 10, S(1.3f));
+            else dl->AddCircleFilled(s, S(2.5f), gc, 10);
         }
     }
-    // pending reference: yellow
-    if (pa_.ref >= 0 && pa_.ref < (int)p.comps.size()) {
-        const Component& c = p.comps[pa_.ref];
-        for (auto& q : pa_cad_pads()) dl->AddCircle(w2s(q), S(4), cy, 12, S(1.6f));
-        const Vec2 o = p.instance_xform(c, pa_.image).apply({0, 0});
-        cross(o, S(12), cy, S(1.6f));
-        const ImVec2 a = w2s(o);
-        const bool panel = p.instance_count(c) > 1;
-        dl->AddText(ImVec2(a.x + S(10), a.y - S(26)), cy, ("REF " + c.ref + (panel ? "  circuit " + std::to_string(pa_.image + 1) : std::string())).c_str());
-    }
-    // committed references: boxed pads (orange), selection centre (green), centroid -> centre
     for (auto& r : pa_.refs) {
-        for (auto& q : r.ger_pads) { const ImVec2 s2 = w2s(q); dl->AddRect(ImVec2(s2.x - S(4), s2.y - S(4)), ImVec2(s2.x + S(4), s2.y + S(4)), cg, 0, 0, S(1.6f)); }
-        cross(r.ger_centre, S(9), T.ok, S(2));
-        dl->AddLine(w2s(r.plot), w2s(r.ger_centre), (T.ok & 0x00FFFFFF) | 0x90000000, S(1.2f));
+        auto it = pa_.shapes.find({r.comp, r.image});
+        if (it != pa_.shapes.end()) for (auto& d : it->second) glow_pad(dl, d);
+        else for (auto& q : r.ger_pads) { Pad d; d.pos = q; d.w = d.h = 0.4; d.shape = PadShape::Round; glow_pad(dl, d); }
         if (r.comp >= 0 && r.comp < (int)p.comps.size()) {
             const ImVec2 a = w2s(r.ger_centre);
             dl->AddText(ImVec2(a.x + S(8), a.y + S(4)), T.ok, p.comps[r.comp].ref.c_str());
         }
+    }
+    if (pa_.ref >= 0 && pa_.ref < (int)p.comps.size()) {
+        const Component& c = p.comps[pa_.ref];
+        const Vec2 o = p.instance_xform(c, pa_.image).apply({0, 0});
+        cross(o, S(9), cy, S(1.6f));
+        const ImVec2 a = w2s(o);
+        const bool panel = p.instance_count(c) > 1;
+        dl->AddText(ImVec2(a.x + S(8), a.y - S(22)), cy, (c.ref + (panel ? "  circuit " + std::to_string(pa_.image + 1) : std::string())).c_str());
     }
 }
 
