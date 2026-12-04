@@ -619,6 +619,9 @@ private:
     void modify_buffer(const BBox& lr, bool point, Vec2 lp, bool add);
     bool rebuild_from(std::vector<int> idx, bool fresh = false);
     bool ensure_ps();
+    // R28: pad centres of layer li inside a world quad, recognised like Add from Pads (flashes, regions and
+    // pads drawn with strokes / fills); flashes-only reading as the fallback. Visible objects only.
+    std::vector<Vec2> pad_centres_in(int li, const std::vector<Vec2>& quad);
     dz::DigitizeOptions dopt() const;
     std::vector<int> used_pads();
     std::vector<Pad> world_pads(const std::vector<Pad>& local, int layer) const;
@@ -4296,13 +4299,33 @@ void GerberWorkspace::pa_refit() {
     if (pa_.ok) pa_.ghosts = preview_placements(doc->prj, pa_.fit.T);
 }
 
-void GerberWorkspace::pa_rect(const BBox& w) {
-    const int li = act_;
+std::vector<Vec2> GerberWorkspace::pad_centres_in(int li, const std::vector<Vec2>& quad) {
+    std::vector<Vec2> out;
     const gb::Layer* L = glayer(li);
-    if (!L) { gui::status("Select a Gerber layer in the list first (its pads are used)."); return; }
+    if (!L) return out;
+    if (li == act_ && ensure_ps()) {
+        for (const Pad& pd : io::padset_board_pads(ps_, lx(li), quad)) out.push_back(pd.pos);
+    } else {
+        dz::DigitizeOptions o = dopt();
+        o.hidden_dcodes = doc->prj.layers[li].hidden_dcodes;
+        const dz::PadSet ps = dz::extract_pads(*L, o);
+        for (const Pad& pd : io::padset_board_pads(ps, lx(li), quad)) out.push_back(pd.pos);
+    }
+    if (out.empty()) out = io::gerber_pad_centres(*L, lx(li), quad, [&](int oi) { return obj_visible(li, oi); });
+    return out;
+}
+
+void GerberWorkspace::pa_rect(const BBox& w) {
     if (pa_.ref < 0 || pa_.ref >= (int)doc->prj.comps.size()) { gui::status("First click the placement whose pads you box (or pick it in the card)."); return; }
     const std::vector<Vec2> quad = band_quad_.empty() ? io::box_quad(w) : band_quad_;
-    const auto pads = io::gerber_pad_centres(*L, lx(li), quad, [&](int oi) { return obj_visible(li, oi); });
+    // R28: like the package wizard, take the pads from the active layer, else the top-most visible paste /
+    // copper layer that has pads in the box. Pads drawn as short strokes or painted fills (older CAM output)
+    // were invisible to the flashes-only reading: the box found nothing, or only a round via next to it.
+    const int li = choose_pad_layer(quad);
+    if (li >= 0 && li != act_) set_active(li);
+    const gb::Layer* L = glayer(li);
+    if (!L) { gui::status("Select a Gerber layer in the list first (its pads are used)."); return; }
+    const auto pads = pad_centres_in(li, quad);
     if (pads.empty()) { gui::status("No pads of " + doc->prj.layers[li].name + " inside the box (pick the paste or copper layer)."); return; }
     pa_.layer = li;
     AlignRef r = make_align_ref(doc->prj, pa_.ref, pa_.image, pads);
@@ -5717,15 +5740,17 @@ void GerberWorkspace::draw_pa_card() {
     ImGui::SameLine();
     if (ImGui::SmallButton("Detect")) {
         int best = -1; bool bm = false; double bs = 1e30;
+        std::vector<Vec2> ref_pads;   // every pad of the reference layer (read once)
+        if (pa_.layer >= 0 && glayer(pa_.layer)) {
+            BBox all; for (int i = 0; i < nlayers(); ++i) all.add(layer_world_box(i));
+            ref_pads = pad_centres_in(pa_.layer, io::box_quad(all));
+        }
         for (int m = 0; m < 2; ++m) for (int r = 0; r < 4; ++r) {
             std::vector<AlignRef> t = pa_.refs; AlignFit f;
             if (!solve_alignment(t, r, m != 0, f)) continue;
             int bad = 0;   // ghosts that land on no pad of the reference layer
-            if (pa_.layer >= 0 && glayer(pa_.layer)) {
-                BBox all; for (int i = 0; i < nlayers(); ++i) all.add(layer_world_box(i));
-                const auto pads = io::gerber_pad_centres(*glayer(pa_.layer), lx(pa_.layer), io::box_quad(all));
-                for (auto& g : preview_placements(p, f.T)) for (auto& q : g.pads) { bool hit = false; for (auto& z : pads) if (dist(z, q) < 0.1) { hit = true; break; } if (!hit) ++bad; }
-            }
+            if (!ref_pads.empty())
+                for (auto& g : preview_placements(p, f.T)) for (auto& q : g.pads) { bool hit = false; for (auto& z : ref_pads) if (dist(z, q) < 0.1) { hit = true; break; } if (!hit) ++bad; }
             const double sc = f.rms + bad;
             if (sc < bs) { bs = sc; best = r; bm = m != 0; }
         }
