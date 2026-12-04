@@ -45,8 +45,8 @@ int main() {
         SideBom b = build_side_bom(p);
         CHECK(b.sides.size() == 2);
         CHECK(b.sides[0].physical == Side::Top && b.sides[1].physical == Side::Bottom);
-        CHECK(b.sides[0].placements == 4 && b.sides[1].placements == 5);
-        CHECK(b.sides[0].lines.size() == 2);
+        CHECK(b.sides[0].placements == 5 && b.sides[1].placements == 5);   // J1 (TH) counted; MT1 (hole, no P/N) not
+        CHECK(b.sides[0].lines.size() == 3);
         const SideBomLine& cap = b.sides[0].lines[0];
         CHECK(cap.part == "CAP-100N" && cap.refs.size() == 3 && cap.refs[0] == "C1" && cap.refs[1] == "C2" && cap.refs[2] == "C10");
         CHECK(cap.other_side_qty == 1 && cap.manf_pn == "MPN-1");
@@ -55,7 +55,10 @@ int main() {
         CHECK(b.dnp.size() == 1 && b.dnp[0].refs[0] == "C9");
         CHECK(b.both.size() == 1 && b.both[0].part == "CAP-100N" && b.both[0].other_side_qty == 1);
         CHECK(b.basis.find("component side") != std::string::npos);
-        CHECK(b.not_smt.size() == 1 && b.not_smt[0].part == "HDR-1X2" && b.mech_skipped == 1);   // R28: through-hole apart
+        bool hdr = false;   // through-hole parts stay on their side's sheet, marked TH; holes without a P/N are skipped
+        for (auto& l : b.sides[0].lines) hdr |= l.part == "HDR-1X2" && l.through_hole && l.refs.size() == 1;
+        CHECK(hdr && b.mech_skipped == 1);
+        CHECK(b.sides[0].placements == 5);
     }
     {   // linked pair: Side 1 = the upper layer, even when it is the bottom of the board
         Project p = make();
@@ -77,12 +80,12 @@ int main() {
         sheet::Book back;
         std::string err;
         CHECK(io::xlsx_read(x, back, err));
-        CHECK(back.sheet_count() == 5);
+        CHECK(back.sheet_count() == 4);
         CHECK(back.sheets[0].name == "Side 1 (Bottom)" && back.sheets[1].name == "Side 2 (Top)" &&
-              back.sheets[2].name == "Both sides" && back.sheets[3].name == "Through-hole" && back.sheets[4].name == "DNP");
+              back.sheets[2].name == "Both sides" && back.sheets[3].name == "DNP");
         bool found = false;
         for (int r = 0; r < back.sheets[1].nrows(); ++r)
-            if (back.display_text(1, r, 1) == "CAP-100N") found = back.display_text(1, r, 7) == "C1, C2, C10" || back.display_text(1, r, 7).find("C1") == 0;
+            if (back.display_text(1, r, 1) == "CAP-100N") found = back.display_text(1, r, 2) == "SMT" && back.display_text(1, r, 8).find("C1") == 0;
         CHECK(found);
         const std::string csv = side_bom_csv(b);
         CHECK(csv.find("Side 2 (Top),CAP-100N") != std::string::npos);
