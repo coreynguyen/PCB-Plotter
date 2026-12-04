@@ -91,6 +91,26 @@ top-view coordinates with the footprint mirrored.
 * *Move by Two Points*, *Rotate About Point* and *Two Reference Points* (Board menu) are manual plot
   moves; *Rebase Coordinates to Origin* only re-zeroes the coordinates.
 
+### 3.1c Verify Placements (is this the right CAD revision?)
+* Gerber tab, **Verify Placements**. The Gerber is the reference; the placements (CAD, XY, an
+  imported machine program, or parts built by hand) only say what each part is and where to look.
+  Pads come from the paste layer of each side (else the outer copper).
+* **Auto-align** moves the Gerbers onto the plot by majority vote (0/90/180/270): every placement
+  votes, so parts moved in another revision are outliers and do not pull the result. One undo step.
+* Every placement with package pads is looked for within the search radius (default 3 mm):
+  **OK**, **Shifted** (all pads found, offset), **Rotated** (pattern found turned 90/180/270),
+  **Partial** (some pads), **Not found**, **No package** (build packages first). Pads may be shared,
+  so **alternate footprints** (an SOT-23 inside a DPAK land, C1/C2/C3 on one land) are all found and
+  marked *alt*. **No placement** lists pad groups that no placement uses (added parts, or where a
+  not-found part went).
+* The score ("% on their pads") answers "is this the right file": near 100% = right revision,
+  80-95% = probably another revision of the board.
+* Fix: *Snap selected*, *Accept N shift(s) up to X mm*, or *Box by hand* (drag a box around the
+  right pads; the centroid goes to their centre). The source position stays in each placement.
+  *Export report* writes a CSV (every placement, groups without placement, alternate groups).
+* Validation warns (**2FIT**) when alternate footprints sharing one land have more than one part
+  fitted (part number, not DNP): mark all but one DNP.
+
 ### 3.2 Rotation and group edit
 * Only one angle matters: the **Board View angle** (CCW, as drawn). The
   machine angle is calculated from it at export — there is no second copy to

@@ -81,6 +81,9 @@
     <ClCompile Include="src\core\placement_check.cpp">
       <Filter></Filter>
     </ClCompile>
+    <ClCompile Include="src\core\placement_verify.cpp">
+      <Filter></Filter>
+    </ClCompile>
     <ClCompile Include="src\core\plot_align.cpp">
       <Filter></Filter>
     </ClCompile>
@@ -106,6 +109,9 @@
       <Filter></Filter>
     </ClCompile>
     <ClCompile Include="src\core\sheet_model.cpp">
+      <Filter></Filter>
+    </ClCompile>
+    <ClCompile Include="src\core\side_bom.cpp">
       <Filter></Filter>
     </ClCompile>
     <ClCompile Include="src\core\sides.cpp">
@@ -205,6 +211,9 @@
       <Filter></Filter>
     </ClCompile>
     <ClCompile Include="src\io\juki_import.cpp">
+      <Filter></Filter>
+    </ClCompile>
+    <ClCompile Include="src\io\juki_pair.cpp">
       <Filter></Filter>
     </ClCompile>
     <ClCompile Include="src\io\juki_record.cpp">
@@ -555,6 +564,9 @@
     <ClInclude Include="src\core\placement_check.h">
       <Filter></Filter>
     </ClInclude>
+    <ClInclude Include="src\core\placement_verify.h">
+      <Filter></Filter>
+    </ClInclude>
     <ClInclude Include="src\core\plot_align.h">
       <Filter></Filter>
     </ClInclude>
@@ -574,6 +586,9 @@
       <Filter></Filter>
     </ClInclude>
     <ClInclude Include="src\core\sheet.h">
+      <Filter></Filter>
+    </ClInclude>
+    <ClInclude Include="src\core\side_bom.h">
       <Filter></Filter>
     </ClInclude>
     <ClInclude Include="src\core\sides.h">
@@ -667,6 +682,9 @@
       <Filter></Filter>
     </ClInclude>
     <ClInclude Include="src\io\juki_import.h">
+      <Filter></Filter>
+    </ClInclude>
+    <ClInclude Include="src\io\juki_pair.h">
       <Filter></Filter>
     </ClInclude>
     <ClInclude Include="src\io\juki_record.h">

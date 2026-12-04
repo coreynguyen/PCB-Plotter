@@ -131,6 +131,7 @@
     <ClCompile Include="src\core\panelize.cpp" />
     <ClCompile Include="src\core\pkg_library.cpp" />
     <ClCompile Include="src\core\placement_check.cpp" />
+    <ClCompile Include="src\core\placement_verify.cpp" />
     <ClCompile Include="src\core\plot_align.cpp" />
     <ClCompile Include="src\core\program_gen.cpp" />
     <ClCompile Include="src\core\project.cpp" />
@@ -140,6 +141,7 @@
     <ClCompile Include="src\core\sheet_format.cpp" />
     <ClCompile Include="src\core\sheet_look.cpp" />
     <ClCompile Include="src\core\sheet_model.cpp" />
+    <ClCompile Include="src\core\side_bom.cpp" />
     <ClCompile Include="src\core\sides.cpp" />
     <ClCompile Include="src\core\transform.cpp" />
     <ClCompile Include="src\io\align_pads.cpp" />
@@ -173,6 +175,7 @@
     <ClCompile Include="src\io\juki_autopart.cpp" />
     <ClCompile Include="src\io\juki_builtin.cpp" />
     <ClCompile Include="src\io\juki_import.cpp" />
+    <ClCompile Include="src\io\juki_pair.cpp" />
     <ClCompile Include="src\io\juki_record.cpp" />
     <ClCompile Include="src\io\juki_research.cpp" />
     <ClCompile Include="src\io\juki_research_rules.cpp" />

@@ -37,7 +37,9 @@ enum class CheckCode : uint8_t {
     OrphanNotInBom,         // Warning: on the board, missing from the imported BOM (never auto-DNP)
     DnpInBom,               // Info: explicitly DNP in the BOM
     // ---- R26 ----
-    BomImport               // Warning/Info: a finding recorded by the last BOM import (Project::bom_log), e.g. qty mismatch
+    BomImport,              // Warning/Info: a finding recorded by the last BOM import (Project::bom_log), e.g. qty mismatch
+    // ---- R29 ----
+    DoubleFitted            // Warning: alternate / overlapping footprints (one land) with more than one part fitted
 };
 // Short badge for review lists ("PKG≠", "ORPH", "DNP" ...).
 const char* check_code_badge(CheckCode c);
