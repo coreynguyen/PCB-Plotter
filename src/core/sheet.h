@@ -247,6 +247,10 @@ public:
     int active_r = 0, active_c = 0;         // saved cursor
     double default_col_width = 8.43;        // chars
     double default_row_height = 15;         // points
+    // R28: print setup (xlsx pageSetup / headerFooter). 0 = printer default
+    int print_orientation = 0;              // 1 portrait, 2 landscape
+    bool print_fit_width = false;           // fit all columns on one page width (any number of pages tall)
+    std::string print_footer;               // Excel header/footer codes, e.g. "&LJob 123&RPage &P of &N"
     std::vector<RowStore> rows;             // index = row; may be shorter than the used row
     std::vector<ColInfo> cols;              // index = col; may be short
     std::vector<Range> merges;
