@@ -75,8 +75,18 @@ top-view coordinates with the footprint mirrored.
   the summary lists what is still unresolved. The rest: **Build from Gerber** — box the pads of one
   placement, then *Build & use for all N placements of <package>*; the built pads stay drawn on every
   placement until *Next package*.
+* **Teach Shapes** (Gerber tab). The card says what it is doing: *Automatic detection* (placements with no
+  shape name: **Auto from pads**, or *Teach each by hand*), *Reviewing auto-detected (n% sure)*, *Manual
+  teaching*, *Taught*, *Completed*. **Prev / Recenter / Next** walk every shape (taught ones too),
+  **Teach & Continue** (right-click) teaches the boxed pads or accepts a detected shape and moves to the
+  next open one, **Undo / Clear / Skip**, mounting type **SMT / Through-hole / Other**, **Finish & Exit**
+  (progress is kept; reopening resumes). It closes by itself when nothing is left. A taught placeholder
+  shape (GBR_...) whose pads match an existing shape joins it (origin differences are compensated); other
+  look-alikes are listed in Shapes > Merge similar packages. Box selection always reads the active layer,
+  and any geometry of it (silkscreen, traces ...) when the box holds no pads.
 * **No package names at all** (Quad `.100` "REF X n Y n rot" lists, plain XY files): after aligning,
-  *Teach Shapes* → **Auto from pads**. Each pad of the side's paste
+  *Teach Shapes* → **Auto from pads**. Placements sharing one spot (alternate footprints) are left for
+  hand teaching; detected shapes are reviewed lowest confidence first. Each pad of the side's paste
   layer (else outer copper) goes to the nearest placement; groups centred on their centroid become
   packages (equal patterns share one, named `GBR_<pads>P_<W>x<H>`). Placements it cannot do alone
   (pads not centred, through-hole on the paste layer) get their own `GBR_<ref>` entry and are listed:

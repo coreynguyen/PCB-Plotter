@@ -113,6 +113,32 @@ int centroid_pad_targets(const Project& prj, bool include_unresolved = true);   
 CentroidPadReport build_packages_at_centroids(Project& prj, const std::vector<Pad>& top_pads,
                                               const std::vector<Pad>& bottom_pads, const CentroidPadOptions& opt = {});
 
+// (R31: duplicate shapes are found / merged with pkg_similar / pkg_merge, core/package_edit.h:
+// origin-normalised, tolerance-aware, the placements keep their pads where they are.)
+
+// Shape metrics for the Shapes tab (QA §7): pads in package coordinates.
+struct ShapeMetrics {
+    int pads = 0;
+    double w = 0, h = 0;          // overall pad extent
+    Vec2 pad_centre;              // pad-group centre in package coords (= origin offset of the centroid)
+    double pitch = 0;             // smallest pad centre distance (0 with < 2 pads)
+    std::vector<std::pair<double, double>> sizes;   // distinct pad sizes (w, h)
+    int uses = 0;
+    std::vector<std::string> refs;
+};
+ShapeMetrics shape_metrics(const Project& prj, const std::string& name);
+
+// ---- R31: Teach Shapes item list (QA §5): every shape a placement names, with its state, in work order:
+// to do, auto-detected (lowest confidence first), skipped, taught, ready (library / CAD / template).
+enum class TeachState : uint8_t { ToDo, Auto, Skipped, Taught, Ready };
+const char* teach_state_name(TeachState s);
+struct TeachItem { std::string pkg; TeachState st = TeachState::ToDo; int uses = 0; double conf = 0; };
+std::vector<TeachItem> teach_items(const Project& prj);
+bool teach_open(TeachState s);   // still needs the operator: to do, auto (not reviewed), skipped
+int unnamed_placements(const Project& prj);   // placements with no shape name (need Auto from pads first)
+// Every placement without a shape name gets its own placeholder "GBR_<ref>" (teach them one by one).
+int name_by_reference(Project& prj);
+
 // ---- wizard (Project::pkg_wizard) ----
 // Queue = unresolved packages not skipped, then skipped ones (revisit). Packages resolved meanwhile drop out.
 std::vector<std::string> wizard_queue(const Project& prj);

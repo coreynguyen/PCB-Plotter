@@ -2006,6 +2006,23 @@ void PkgCanvas::paint_overlay(ImDrawList* dl) {
         if (st.pitch > 0) rows.push_back({"Pitch", fmt_len_u8(st.pitch)});
         if (!st.field.empty()) rows.push_back({"Pad field", fmt_len_u8(st.field.w(), false) + " x " + fmt_len_u8(st.field.h())});
         if (!st.body.empty()) rows.push_back({"Body", fmt_len_u8(st.body.w(), false) + " x " + fmt_len_u8(st.body.h())});
+        {   // R31 (QA §7): metrics to compare shapes
+            const ShapeMetrics m = shape_metrics(v->doc->prj, p->name);
+            rows.push_back({"Size", fmt_len_u8(m.w, false) + " x " + fmt_len_u8(m.h)});
+            std::string sz;
+            for (size_t k = 0; k < m.sizes.size() && k < 4; ++k) sz += (k ? ", " : "") + fmt_len_u8(m.sizes[k].first, false) + " x " + fmt_len_u8(m.sizes[k].second);
+            if (m.sizes.size() > 4) sz += ", ...";
+            if (!sz.empty()) rows.push_back({"Pad sizes", sz});
+            rows.push_back({"Origin offset", std::hypot(m.pad_centre.x, m.pad_centre.y) < 0.0005 ? std::string("0 (pad centre)")
+                                                                                                    : fmt_len_u8(m.pad_centre.x, false) + ", " + fmt_len_u8(m.pad_centre.y)});
+            rows.push_back({"Mounting", p->mount_other ? "Other" : p->smt ? "SMT" : "Through-hole"});
+            std::string refs;
+            for (size_t k = 0; k < m.refs.size() && k < 8; ++k) refs += (k ? " " : "") + m.refs[k];
+            if (m.refs.size() > 8) refs += " ...";
+            rows.push_back({"Used by", std::to_string(m.uses) + (refs.empty() ? std::string() : "  " + refs)});
+            const std::string sim = pkg_find_similar(v->doc->prj, *p, PkgMatchTol{}, p->name);
+            if (!sim.empty()) rows.push_back({"Looks like", sim + "  (Merge similar packages)"});
+        }
         if (!v->psel_.empty()) rows.push_back({"Selected", std::to_string(v->psel_.size()) + (drag_d.len() > 0 ? "  moving " + fmt_pos_u8(*v->doc, drag_d + v->doc->prj.virtual_origin) : "")});
         float lw = 0, vw = 0, lh = ImGui::GetTextLineHeight();
         for (auto& r : rows) { lw = std::max(lw, ImGui::CalcTextSize(r.first.c_str()).x); vw = std::max(vw, ImGui::CalcTextSize(r.second.c_str()).x); }
@@ -4161,7 +4178,7 @@ void PackagesView::draw_view_controls() {
     ImGui::SameLine();
     if (icon_button("vc_dims", ui::Icon::Units, "Dimension lines (pad field width / height)", vis_dims_, true, bs)) { vis_dims_ = !vis_dims_; app::set_ui_pref("Pkg.Dims", vis_dims_); }
     ImGui::SameLine();
-    if (icon_button("vc_stats", ui::Icon::About, "Package statistics card (pads, pitch, field, body)", vis_stats_, true, bs)) { vis_stats_ = !vis_stats_; app::set_ui_pref("Pkg.Stats", vis_stats_); }
+    if (icon_button("vc_stats", ui::Icon::About, "Shape metrics", vis_stats_, true, bs)) { vis_stats_ = !vis_stats_; app::set_ui_pref("Pkg.Stats", vis_stats_); }
     ImGui::SameLine();
     if (icon_button("vc_layers", ui::Icon::Eye, "Show: body / pads / pin numbers / origin", false, true, bs)) ImGui::OpenPopup("##vclayers");
     if (ImGui::BeginPopup("##vclayers")) {
@@ -5178,7 +5195,7 @@ void PackagesView::draw(ImVec2 size) {
         panes_loaded_ = true;
         show_left_ = app::ui_pref("Pkg.ShowList", 1) != 0; show_right_ = app::ui_pref("Pkg.ShowProps", 0) != 0;   // R12 §12: hidden by default (R / P / Up / Down cover the production workflow)
         lw_ = (float)app::ui_pref("Pkg.ListW", 0); rw_ = (float)app::ui_pref("Pkg.PropsW", 0);
-        vis_dims_ = app::ui_pref("Pkg.Dims", 0) != 0; vis_stats_ = app::ui_pref("Pkg.Stats", 0) != 0;
+        vis_dims_ = app::ui_pref("Pkg.Dims", 0) != 0; vis_stats_ = app::ui_pref("Pkg.Stats", 1) != 0;   // R31: shown by default (QA §7)
     }
     if (mode_ == 1 && !mgr_open_) mode_ = 0;   // the library is only browsed inside the Library Manager
     // Ctrl+[ / Ctrl+] collapse the package list / properties (when no text field is active)

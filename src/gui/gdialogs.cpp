@@ -44,6 +44,12 @@
 #endif
 
 namespace pcbp::gui {   // gform.cpp (R17c): framework-owned dialog geometry requests
+// R31: last centroid / fusion import report (shown on demand)
+static std::pair<std::wstring, std::wstring> g_last_import_report;
+void show_last_import_report() {
+    if (g_last_import_report.second.empty()) { gui::toast("No import report yet in this session.", gui::ToastKind::Info); return; }
+    gui::defer([]() { ui::show_text(app::frame_hwnd(), g_last_import_report.first, g_last_import_report.second); });
+}
 void form_initial_size(ImVec2 sz);
 bool form_is_maximized();
 void form_toggle_maximize();
@@ -2238,9 +2244,18 @@ bool dlg_import_centroid(HWND owner, Doc& d, const std::wstring& path, bool fusi
         for (size_t i = 0; i < rep.messages.size() && i < 300; ++i) t += W(rep.messages[i]) + L"\n";
     }
     set_status(opt.apply.mode == io::CentroidMode::Fusion ? std::to_wstring(rep.fused) + L" references fused" : std::to_wstring(rep.imported) + L" placements imported");
-    gui::toast(opt.apply.mode == io::CentroidMode::Fusion ? std::to_string(rep.fused) + " references fused" : std::to_string(rep.imported) + " placements imported",
-               rep.messages.empty() ? gui::ToastKind::Success : gui::ToastKind::Warning);
-    show_text(owner, fusion_mode ? L"Reference Fusion Report" : L"Centroid Import Report", t);
+    // R31 (QA §2): the report opens by itself only when something needs a look (skipped rows, unmatched
+    // references, warnings); otherwise a toast with a Report button. Edit > Last Import Report... reopens it.
+    const std::wstring rtitle = fusion_mode ? L"Reference Fusion Report" : L"Centroid Import Report";
+    gui::g_last_import_report = {rtitle, t};
+    const bool issues = !rep.messages.empty() || !rep.unmatched_refs.empty() || rep.skipped > 0 || app::ui_pref("ImportReportAlways", 0) != 0;
+    const std::string msg = opt.apply.mode == io::CentroidMode::Fusion ? std::to_string(rep.fused) + " references fused" : std::to_string(rep.imported) + " placements imported";
+    if (issues) {
+        gui::toast(msg, gui::ToastKind::Warning);
+        show_text(owner, rtitle, t);
+    } else {
+        gui::toast(msg, gui::ToastKind::Success, 6.f, "Report", []() { gui::show_last_import_report(); });
+    }
     after_import(d);
     return true;
 }

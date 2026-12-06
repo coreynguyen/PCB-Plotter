@@ -68,6 +68,7 @@ void draw_logo(ImDrawList* dl, ImVec2 pos, float size);        // app logo (vect
 // Square icon button. Returns true when clicked. `checked` draws the toggled state.
 bool icon_button(const char* id, ui::Icon ic, const char* tooltip, bool checked = false, bool enabled = true, float size = 0);
 // Rounded button with optional leading icon. primary => accent filled.
+void show_last_import_report();   // R31: last centroid / fusion import report (gdialogs.cpp)
 bool button(const char* label, ui::Icon ic = ui::Icon::None, bool primary = false, ImVec2 size = ImVec2(0, 0), bool enabled = true);
 void tooltip(const char* text);
 // R19a: capped reference list for tooltips: "R1, R2, ... R8 …+N more" (total = full count when refs holds only a sample)

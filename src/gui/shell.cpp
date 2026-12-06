@@ -1446,6 +1446,9 @@ static void draw_import_items() {
         for (int id : {ID_IMPORT_CAD, ID_IMPORT_MERGE_CAD}) menu_item(id);
         ImGui::Separator();
         for (int id : {ID_IMPORT_GERBER, ID_IMPORT_CENTROID, ID_BOM_IMPORT, ID_IMPORT_MACHINE}) menu_item(id);
+        if (menu_item_icon("Last Centroid Import Report\xE2\x80\xA6", ui::Icon::Report)) gui::show_last_import_report();   // R31
+        bool ra = app::ui_pref("ImportReportAlways", 0) != 0;
+        if (ImGui::MenuItem("Always Show Import Report", nullptr, &ra)) app::set_ui_pref("ImportReportAlways", ra ? 1 : 0);
         ImGui::Separator();
         for (int id : {ID_IMPORT_BOARD_IMAGE, ID_BOARD_IMAGES}) menu_item(id);
         ImGui::Separator();
@@ -1626,7 +1629,13 @@ static void appearance_dialog() {
         set_perf_mode(v->perf == 2);
         for (auto& u : g_docs) u->doc->changed(ui::CH_ALL);   // canvases re-render at the new scale
     };
-    // R13 (REVIEW_V12 P1-07): two columns so Close is reachable without scrolling at 100 % and 120 %
+    // R31: values to put back on Cancel (the dialog applies changes live)
+    static const char* const kPrefs0[] = {"TabPlacement", "Glass", "DialogRememberPos", "TutorialMode", "NotifyShow", "NotifyTips", "NotifyConfirm", "AutosaveMinutes"};
+    static const int kDef0[] = {0, 1, 0, 0, 1, 1, 1, 2};
+    int pref0[std::size(kPrefs0)];
+    for (size_t k = 0; k < std::size(kPrefs0); ++k) pref0[k] = app::ui_pref(kPrefs0[k], kDef0[k]);
+    const bool status0 = st.status_bar;
+    // R13 (REVIEW_V12 P1-07): two columns so OK is reachable without scrolling at 100 % and 120 %
     ui::Form f(L"Appearance", 820);
     f.icon((int)ui::Icon::Theme).header(L"Appearance").subtitle(L"Text, control and icon size; changes apply immediately");
     f.custom("sc", [v, apply](ui::Form& F, float w_all) {
@@ -1699,8 +1708,16 @@ static void appearance_dialog() {
         ImGui::PopTextWrapPos();
         ImGui::EndGroup();
     });
-    f.ok_text(L"Close").cancel_text(L"Revert");
-    if (!f.run(g_hwnd)) { v->ui = v->ui0; v->icon = v->icon0; v->perf = v->perf0; apply(); }
+    // R31 (QA §1): OK / Cancel; Cancel restores every setting this dialog changes
+    const auto& kPrefs = kPrefs0;
+    f.ok_text(L"OK").cancel_text(L"Cancel");
+    if (!f.run(g_hwnd)) {
+        v->ui = v->ui0; v->icon = v->icon0; v->perf = v->perf0;
+        for (size_t k = 0; k < std::size(kPrefs); ++k) app::set_ui_pref(kPrefs[k], pref0[k]);
+        settings().status_bar = status0;
+        apply();
+        apply_theme();
+    }
     settings().save();
 }
 

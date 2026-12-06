@@ -6,6 +6,7 @@
 #include "../src/io/centroid_import.h"
 #include "../src/io/pnp_import.h"
 #include "../src/core/package_resolve.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -118,7 +119,46 @@ static void test_build() {
     CHECK(centroid_pad_targets(p) == 1);                // only J1 left
 }
 
+static void test_teach_r31() {
+    // two equal chips whose centroids sit 0.04 mm differently on their pads -> one shape (origin ignored)
+    Project p;
+    std::vector<Pad> top;
+    auto add = [&](const char* ref, Vec2 pos, double rot, const char* pkg = "") {
+        Component c; c.ref = ref; c.pos = pos; c.rot = rot; c.package = pkg; p.add_component(c);
+    };
+    add("C15", {10, 10}, 90); chip(top, {10, 10}, true);
+    add("C16", {20, 10}, 0);  chip(top, {20.04, 10}, false);
+    // alternate footprints on one spot: not split automatically
+    add("B1", {40, 40}, 0);   chip(top, {40, 40}, false, 3.0, 1.5, 1.5);
+    add("J11", {40.2, 40}, 0);
+    const CentroidPadReport r = build_packages_at_centroids(p, top, {});
+    auto pk = [&](const char* ref) { for (auto& c : p.comps) if (c.ref == ref) return c.package; return std::string("?"); };
+    CHECK(!pk("C15").empty() && pk("C15") == pk("C16"));
+    CHECK(p.packages[pk("C15")].resolved_by == "gerber-auto");
+    CHECK(p.packages[pk("C15")].auto_conf > 0 && !p.packages[pk("C15")].reviewed);
+    CHECK(pk("B1") == "GBR_B1" && pk("J11") == "GBR_J11");
+    CHECK(std::find(r.off_centre.begin(), r.off_centre.end(), "B1") != r.off_centre.end());
+    // teach items: to do first, then auto, ready last
+    const auto items = teach_items(p);
+    CHECK(items.size() == 3);
+    CHECK(items.size() == 3 && items[0].st == TeachState::ToDo && items[2].st == TeachState::Auto);
+    CHECK(teach_open(items[2].st));
+    p.packages[pk("C15")].reviewed = true;
+    p.pkg_wizard.done.push_back(pk("C15"));
+    for (auto& it : teach_items(p)) if (it.pkg == pk("C15")) CHECK(it.st == TeachState::Taught);
+    // metrics
+    const ShapeMetrics m = shape_metrics(p, pk("C15"));
+    CHECK(m.pads == 2 && m.uses == 2 && std::fabs(m.pitch - 1.5) < 1e-6);
+    CHECK(m.refs.size() == 2);
+    // name by reference
+    Project q;
+    Component c; c.ref = "U1"; q.add_component(c);
+    CHECK(unnamed_placements(q) == 1);
+    CHECK(name_by_reference(q) == 1 && q.comps[0].package == "GBR_U1" && unnamed_placements(q) == 0);
+}
+
 int main() {
+    test_teach_r31();
     test_normalize();
     test_import();
     test_build();
