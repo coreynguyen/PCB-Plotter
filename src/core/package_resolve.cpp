@@ -531,28 +531,17 @@ std::string CentroidPadReport::summary() const {
     return s;
 }
 
-CentroidPadReport build_packages_at_centroids(Project& prj, const std::vector<Pad>& top_pads,
-                                              const std::vector<Pad>& bottom_pads, const CentroidPadOptions& opt) {
-    CentroidPadReport rep;
-    ensure_package_entries(prj);
-    std::vector<int> target;
-    std::vector<char> is_target(prj.comps.size(), 0);
-    for (size_t i = 0; i < prj.comps.size(); ++i) {
-        const Component& c = prj.comps[i];
-        if (c.feature != Feature::Component) continue;
-        bool t = c.package.empty();
-        if (!t && opt.include_unresolved) { const Package* p = prj.package_of(c); t = !p || !package_resolved(*p); }
-        if (t) { target.push_back((int)i); is_target[i] = 1; }
-    }
-    rep.targets = (int)target.size();
-    if (target.empty()) return rep;
-
+// Voronoi pad grouping per side (every placement claims pads; contested pads without a point-symmetric partner
+// are released), shared by build_packages_at_centroids and suggest_pad_groups (R32).
+static void group_pads_at_centroids(const Project& prj, const std::vector<Pad>& top_pads, const std::vector<Pad>& bottom_pads,
+                                    const CentroidPadOptions& opt, const std::vector<char>& is_target, std::vector<std::vector<Pad>>& groups,
+                                    std::vector<char>& ok, std::vector<char>& pruned, std::vector<double>& offr, std::vector<char>& shared) {
     // per-side Voronoi grouping with symmetric pruning
-    std::vector<std::vector<Pad>> groups(prj.comps.size());
-    std::vector<char> ok(prj.comps.size(), 0);
-    std::vector<char> pruned(prj.comps.size(), 0);    // R31: pads had to be taken away (contested)
-    std::vector<double> offr(prj.comps.size(), 0);    // centre offset / tolerance
-    std::vector<char> shared(prj.comps.size(), 0);    // R31: another placement on (nearly) the same spot
+    groups.assign(prj.comps.size(), {});
+    ok.assign(prj.comps.size(), 0);
+    pruned.assign(prj.comps.size(), 0);   // R31: pads had to be taken away (contested)
+    offr.assign(prj.comps.size(), 0);     // centre offset / tolerance
+    shared.assign(prj.comps.size(), 0);   // R31: another placement on (nearly) the same spot
     for (int side = 0; side < 2; ++side) {
         const std::vector<Pad>& pads = side == 0 ? top_pads : bottom_pads;
         std::vector<int> owners;   // every placement of this side claims pads
@@ -610,6 +599,29 @@ CentroidPadReport build_packages_at_centroids(Project& prj, const std::vector<Pa
             ok[ci] = offr[ci] <= 1.0 && !shared[ci];
         }
     }
+
+}
+
+CentroidPadReport build_packages_at_centroids(Project& prj, const std::vector<Pad>& top_pads,
+                                              const std::vector<Pad>& bottom_pads, const CentroidPadOptions& opt) {
+    CentroidPadReport rep;
+    ensure_package_entries(prj);
+    std::vector<int> target;
+    std::vector<char> is_target(prj.comps.size(), 0);
+    for (size_t i = 0; i < prj.comps.size(); ++i) {
+        const Component& c = prj.comps[i];
+        if (c.feature != Feature::Component) continue;
+        bool t = c.package.empty();
+        if (!t && opt.include_unresolved) { const Package* p = prj.package_of(c); t = !p || !package_resolved(*p); }
+        if (t) { target.push_back((int)i); is_target[i] = 1; }
+    }
+    rep.targets = (int)target.size();
+    if (target.empty()) return rep;
+
+    std::vector<std::vector<Pad>> groups;
+    std::vector<char> ok, pruned, shared;
+    std::vector<double> offr;
+    group_pads_at_centroids(prj, top_pads, bottom_pads, opt, is_target, groups, ok, pruned, offr, shared);
 
     // build + group by pattern
     struct Built { int ci; Package pk; std::string sig; double conf = 1; };
@@ -790,6 +802,148 @@ int name_by_reference(Project& prj) {
         ++n;
     }
     if (n) { ensure_package_entries(prj); prj.dirty = true; }
+    return n;
+}
+
+// ---------------------------------------------------------------------------
+// R32: per-placement teaching
+// ---------------------------------------------------------------------------
+PlaceState placement_teach_state(const Project& prj, const Component& c) {
+    if (c.package.empty()) return PlaceState::Unresolved;
+    const Package* p = prj.package_of(c);
+    if (!p || !package_resolved(*p)) return PlaceState::Unresolved;
+    if (p->resolved_by == "gerber-auto" && !p->reviewed) return PlaceState::Suggested;
+    if (contains(prj.pkg_wizard.confirmed_refs, c.ref)) return PlaceState::Confirmed;
+    if (contains(prj.pkg_wizard.done, c.package) || p->resolved_by == "gerber") return PlaceState::Matched;
+    return PlaceState::Ready;
+}
+
+TeachCounts teach_counts(const Project& prj) {
+    TeachCounts t;
+    std::set<std::string> shapes;
+    for (auto& c : prj.comps) {
+        if (c.feature != Feature::Component) continue;
+        ++t.total;
+        const PlaceState s = placement_teach_state(prj, c);
+        if (place_resolved(s)) ++t.resolved;
+        if (s == PlaceState::Confirmed || s == PlaceState::Matched) shapes.insert(c.package);
+    }
+    t.remaining = t.total - t.resolved;
+    t.confirmed_shapes = (int)shapes.size();
+    return t;
+}
+
+std::map<int, std::vector<Pad>> suggest_pad_groups(const Project& prj, const std::vector<Pad>& top_pads, const std::vector<Pad>& bottom_pads,
+                                                   const CentroidPadOptions& opt) {
+    std::vector<char> is_target(prj.comps.size(), 0);
+    for (size_t i = 0; i < prj.comps.size(); ++i)
+        if (prj.comps[i].feature == Feature::Component && !place_resolved(placement_teach_state(prj, prj.comps[i]))) is_target[i] = 1;
+    std::vector<std::vector<Pad>> groups;
+    std::vector<char> ok, pruned, shared;
+    std::vector<double> offr;
+    group_pads_at_centroids(prj, top_pads, bottom_pads, opt, is_target, groups, ok, pruned, offr, shared);
+    std::map<int, std::vector<Pad>> out;
+    for (size_t i = 0; i < groups.size(); ++i) if (is_target[i] && ok[i] && !groups[i].empty()) out[(int)i] = groups[i];
+    return out;
+}
+
+bool shape_fits_at(const Project& prj, const Component& c, const Package& pk, const std::vector<Pad>& side_pads, std::vector<Pad>* hit, double tol) {
+    if (pk.pads.empty()) return false;
+    const Xform X = prj.comp_xform(c);
+    std::vector<Pad> found;
+    std::vector<char> used(side_pads.size(), 0);
+    for (auto& d : pk.pads) {
+        const Vec2 w = X.apply(d.pos);
+        const double t = std::max(tol, 0.25 * std::min(d.w, d.h));
+        int best = -1; double bd = t;
+        for (size_t k = 0; k < side_pads.size(); ++k) {
+            if (used[k]) continue;
+            const Pad& b = side_pads[k];
+            if (std::fabs(b.pos.x - w.x) > bd || std::fabs(b.pos.y - w.y) > bd) continue;
+            const double dd = dist(b.pos, w);
+            if (dd > bd) continue;
+            const double la = std::max(d.w, d.h), sa = std::min(d.w, d.h), lb = std::max(b.w, b.h), sb = std::min(b.w, b.h);
+            if (std::fabs(la - lb) > 0.1 + 0.15 * std::max(la, lb) || std::fabs(sa - sb) > 0.1 + 0.15 * std::max(sa, sb)) continue;
+            bd = dd; best = (int)k;
+        }
+        if (best < 0) return false;
+        used[best] = 1;
+        found.push_back(side_pads[best]);
+    }
+    if (hit) *hit = std::move(found);
+    return true;
+}
+
+std::string teach_confirm(Project& prj, int comp, const std::vector<Pad>& board_pads, int mount, bool* reused) {
+    if (reused) *reused = false;
+    if (comp < 0 || comp >= (int)prj.comps.size() || board_pads.empty()) return {};
+    Component& c = prj.comps[comp];
+    Package pk = package_from_board_pads(board_pads, c);
+    pk.smt = mount == 0;
+    pk.mount_other = mount == 2;
+    pk.description = "Taught from Gerber pads at " + c.ref;
+    std::string name = c.package;
+    const Package* cur = prj.package_of(c);
+    const bool placeholder = name.empty() || name.rfind("GBR_", 0) == 0 || (cur && cur->resolved_by == "gerber-auto");
+    if (placeholder) {
+        // an equal confirmed shape is reused (origin-normalised, tolerance-aware)
+        std::string same;
+        for (auto& sn : prj.pkg_wizard.done) {
+            auto it = prj.packages.find(sn);
+            if (it == prj.packages.end() || it->second.pads.empty() || sn == name) continue;
+            if (pkg_similar(it->second, pk, PkgMatchTol{})) { same = sn; break; }
+        }
+        const std::string old = name;
+        if (!same.empty()) {
+            name = same;
+            if (reused) *reused = true;
+        } else {
+            BBox e;
+            for (auto& d : pk.pads) { e.add(d.pos - Vec2{d.w / 2, d.h / 2}); e.add(d.pos + Vec2{d.w / 2, d.h / 2}); }
+            const std::string base = std::string(mount == 1 ? "TH_" : mount == 2 ? "OTHER_" : "SMD_") + std::to_string(pk.pads.size()) + "P_" + cp_num(e.w()) + "x" + cp_num(e.h());
+            name = base;
+            for (int k = 2; prj.packages.count(name) && !(placements_using(prj, name) == 0); ++k) name = base + "_" + std::to_string(k);
+            assign_package_geometry(prj, name, pk, "gerber");
+        }
+        c.package = name;
+        if (c.pkg_src == DataSrc::Unknown) c.pkg_src = DataSrc::User;
+        if (!old.empty() && old != name && placements_using(prj, old) == 0) prj.packages.erase(old);
+    } else {
+        assign_package_geometry(prj, name, pk, "gerber");
+    }
+    Package& dst = prj.packages[name];
+    dst.reviewed = true;
+    if (!(reused && *reused)) { dst.smt = mount == 0; dst.mount_other = mount == 2; }
+    if (!contains(prj.pkg_wizard.done, name)) prj.pkg_wizard.done.push_back(name);
+    erase_all(prj.pkg_wizard.skipped, name);
+    if (!contains(prj.pkg_wizard.confirmed_refs, c.ref)) prj.pkg_wizard.confirmed_refs.push_back(c.ref);
+    prj.pkg_wizard.started = true;
+    prj.dirty = true;
+    return name;
+}
+
+int teach_match(Project& prj, const std::string& name, const std::vector<Pad>& top_pads, const std::vector<Pad>& bottom_pads) {
+    auto it = prj.packages.find(name);
+    if (it == prj.packages.end() || it->second.pads.empty()) return 0;
+    const Package pk = it->second;
+    int n = 0;
+    std::set<std::string> emptied;
+    for (auto& c : prj.comps) {
+        if (c.feature != Feature::Component || c.package == name) continue;
+        const PlaceState s = placement_teach_state(prj, c);
+        if (place_resolved(s)) continue;
+        // only placements without a real shape name: a CAD name is matched by name, never renamed
+        const Package* cur = prj.package_of(c);
+        const bool placeholder = c.package.empty() || c.package.rfind("GBR_", 0) == 0 || (cur && cur->resolved_by == "gerber-auto");
+        if (!placeholder) continue;
+        if (!shape_fits_at(prj, c, pk, c.side == Side::Bottom ? bottom_pads : top_pads)) continue;
+        if (!c.package.empty()) emptied.insert(c.package);
+        c.package = name;
+        if (c.pkg_src == DataSrc::Unknown) c.pkg_src = DataSrc::Inferred;
+        ++n;
+    }
+    for (auto& e : emptied) if (placements_using(prj, e) == 0) prj.packages.erase(e);
+    if (n) prj.dirty = true;
     return n;
 }
 

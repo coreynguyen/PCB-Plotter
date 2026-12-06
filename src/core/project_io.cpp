@@ -360,10 +360,11 @@ Value project_to_json(const Project& p, bool include_layers_content) {
     if (p.plot_aligned) o.set("plot_aligned", true);   // R16b
     {   // R16b package acquisition wizard state (resume across sessions)
         const auto& w = p.pkg_wizard;
-        if (w.started || !w.done.empty() || !w.skipped.empty()) {
+        if (w.started || !w.done.empty() || !w.skipped.empty() || !w.confirmed_refs.empty()) {
             Value q = Value::object();
             Value dn = Value::array(); for (auto& n : w.done) dn.push(Value(n)); q.set("done", dn);
             Value sk = Value::array(); for (auto& n : w.skipped) sk.push(Value(n)); q.set("skipped", sk);
+            Value cr = Value::array(); for (auto& n : w.confirmed_refs) cr.push(Value(n)); q.set("confirmed_refs", cr);
             q.set("current", w.current); q.set("placement", w.placement); q.set("started", w.started);
             o.set("pkg_wizard", q);
         }
@@ -537,6 +538,7 @@ bool project_from_json(const Value& o, Project& p, std::string& err) {
         const Value& q = o["pkg_wizard"];
         for (auto& n : q["done"].items()) p.pkg_wizard.done.push_back(n.str());
         for (auto& n : q["skipped"].items()) p.pkg_wizard.skipped.push_back(n.str());
+        for (auto& n : q["confirmed_refs"].items()) p.pkg_wizard.confirmed_refs.push_back(n.str());
         p.pkg_wizard.current = q["current"].str(); p.pkg_wizard.placement = q["placement"].i(); p.pkg_wizard.started = q["started"].b();
     }
     {   // R16 (specs/OUTLINES.md): outline provenance; older projects: an outline equal to the placement

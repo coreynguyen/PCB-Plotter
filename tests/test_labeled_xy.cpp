@@ -157,7 +157,47 @@ static void test_teach_r31() {
     CHECK(name_by_reference(q) == 1 && q.comps[0].package == "GBR_U1" && unnamed_placements(q) == 0);
 }
 
+static void test_teach_r32() {
+    // centroid-only placements: suggestions are not committed; teaching one matches the identical ones
+    Project p;
+    std::vector<Pad> top;
+    auto add = [&](const char* ref, Vec2 pos, double rot) { Component c; c.ref = ref; c.pos = pos; c.rot = rot; p.add_component(c); };
+    add("R1", {10, 10}, 0);  chip(top, {10, 10}, false);
+    add("R2", {20, 10}, 90); chip(top, {20, 10}, true);
+    add("R3", {30, 10}, 0);  chip(top, {30, 10}, false);
+    add("C1", {10, 20}, 0);  chip(top, {10, 20}, false, 2.0, 1.0, 1.2);
+    add("J1", {40, 40}, 0);   // no pads
+    const auto sg = suggest_pad_groups(p, top, {});
+    CHECK(sg.size() == 4 && sg.count(0) && sg.at(0).size() == 2);
+    for (auto& c : p.comps) CHECK(c.package.empty());          // nothing committed
+    TeachCounts tc = teach_counts(p);
+    CHECK(tc.total == 5 && tc.resolved == 0 && tc.remaining == 5 && tc.confirmed_shapes == 0);
+    bool reused = true;
+    const std::string n = teach_confirm(p, 0, sg.at(0), 0, &reused);
+    CHECK(!reused && n.rfind("SMD_2P_", 0) == 0);
+    CHECK(placement_teach_state(p, p.comps[0]) == PlaceState::Confirmed);
+    const int m = teach_match(p, n, top, {});
+    CHECK(m == 2);                                              // R2 (turned 90) and R3, not C1
+    CHECK(p.comps[1].package == n && p.comps[2].package == n && p.comps[3].package.empty());
+    CHECK(placement_teach_state(p, p.comps[1]) == PlaceState::Matched);
+    tc = teach_counts(p);
+    CHECK(tc.resolved == 3 && tc.remaining == 2 && tc.confirmed_shapes == 1);
+    // C1 taught -> its own shape; a second identical C taught by hand reuses it
+    const std::string n2 = teach_confirm(p, 3, sg.at(3), 0, &reused);
+    CHECK(n2 != n && !reused);
+    add("C2", {50, 20}, 0); chip(top, {50.03, 20}, false, 2.0, 1.0, 1.2);
+    std::vector<Pad> c2;
+    chip(c2, {50.03, 20}, false, 2.0, 1.0, 1.2);
+    CHECK(teach_confirm(p, 5, c2, 0, &reused) == n2 && reused);
+    // through-hole mounting kept on the shape
+    std::vector<Pad> j1{Pad{{39, 40}, 1.6, 1.6}, Pad{{41, 40}, 1.6, 1.6}};
+    const std::string n3 = teach_confirm(p, 4, j1, 1);
+    CHECK(n3.rfind("TH_", 0) == 0 && !p.packages[n3].smt);
+    CHECK(teach_counts(p).remaining == 0);
+}
+
 int main() {
+    test_teach_r32();
     test_teach_r31();
     test_normalize();
     test_import();
