@@ -584,6 +584,7 @@ struct Project {
     struct PkgWizardState {
         std::vector<std::string> done;      // packages built / assigned through the wizard
         std::vector<std::string> skipped;   // skipped for now (revisited at the end of the queue)
+        std::vector<std::string> confirmed_refs;   // R32: placements whose shape the operator confirmed (Teach Shapes)
         std::string current;                // package the wizard was on (resume point)
         int placement = 0;                  // n-th placement of `current` shown (cycled by "Next placement")
         bool started = false;

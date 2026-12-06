@@ -139,6 +139,31 @@ int unnamed_placements(const Project& prj);   // placements with no shape name (
 // Every placement without a shape name gets its own placeholder "GBR_<ref>" (teach them one by one).
 int name_by_reference(Project& prj);
 
+// ---- R32: per-placement teaching (wave 2): Suggest -> Review -> Confirm -> Match -> Continue ----
+// Unresolved: no shape. Suggested: a shape from the old automatic build (not yet confirmed). Confirmed: the
+// operator taught / accepted this placement. Matched: uses a confirmed shape (same name, or geometry match).
+// Ready: a shape from CAD / library / template. Suggestions themselves are never stored in the project.
+enum class PlaceState : uint8_t { Unresolved, Suggested, Confirmed, Matched, Ready };
+PlaceState placement_teach_state(const Project& prj, const Component& c);
+inline bool place_resolved(PlaceState s) { return s == PlaceState::Confirmed || s == PlaceState::Matched || s == PlaceState::Ready; }
+struct TeachCounts { int total = 0, resolved = 0, remaining = 0, confirmed_shapes = 0; };
+TeachCounts teach_counts(const Project& prj);
+// Candidate pads per placement (comp index -> board pads), nothing committed. Only centred groups of a
+// placement that does not share its spot with another one. Pads in board mm per side.
+std::map<int, std::vector<Pad>> suggest_pad_groups(const Project& prj, const std::vector<Pad>& top_pads, const std::vector<Pad>& bottom_pads,
+                                                   const CentroidPadOptions& opt = {});
+// Does shape `pk` sit on the board pads at c's centroid and rotation? (every pad within tol, size within
+// 0.1 mm + 15 %). hit: the board pads found.
+bool shape_fits_at(const Project& prj, const Component& c, const Package& pk, const std::vector<Pad>& side_pads,
+                   std::vector<Pad>* hit = nullptr, double tol = 0.12);
+// Confirm placement comp with these board pads. A placement with a shape name teaches that name (all its
+// placements follow). Without a name: an equal confirmed shape is reused (origin-normalised), else a new one
+// is named "<SMD|TH>_<n>P_<W>x<H>". mount: 0 SMT, 1 through-hole, 2 other. Returns the shape name.
+std::string teach_confirm(Project& prj, int comp, const std::vector<Pad>& board_pads, int mount, bool* reused = nullptr);
+// Assign shape `name` to every unresolved placement without a shape name whose board pads match it at its own
+// centroid and rotation (0/90/180/270 board orientations come from each placement's rotation). Returns count.
+int teach_match(Project& prj, const std::string& name, const std::vector<Pad>& top_pads, const std::vector<Pad>& bottom_pads);
+
 // ---- wizard (Project::pkg_wizard) ----
 // Queue = unresolved packages not skipped, then skipped ones (revisit). Packages resolved meanwhile drop out.
 std::vector<std::string> wizard_queue(const Project& prj);
