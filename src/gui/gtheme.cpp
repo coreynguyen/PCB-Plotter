@@ -304,8 +304,14 @@ void icon_image(ui::Icon ic, float size, float alpha) {
 
 void tooltip(const char* text) {
     if (text && *text && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort | ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(8), S(6)));
-        ImGui::SetTooltip("%s", text);
+        // R30: compact tooltips, wrapped at a fixed width (no screen-wide lines)
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(7), S(5)));
+        if (ImGui::BeginTooltip()) {
+            ImGui::PushTextWrapPos(S(300));
+            ImGui::TextUnformatted(text);
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
         ImGui::PopStyleVar();
     }
 }

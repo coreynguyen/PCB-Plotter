@@ -76,7 +76,7 @@ top-view coordinates with the footprint mirrored.
   placement, then *Build & use for all N placements of <package>*; the built pads stay drawn on every
   placement until *Next package*.
 * **No package names at all** (Quad `.100` "REF X n Y n rot" lists, plain XY files): after aligning,
-  *Assign Packages from Gerber* → **Build from pads at every centroid**. Each pad of the side's paste
+  *Teach Shapes* → **Auto from pads**. Each pad of the side's paste
   layer (else outer copper) goes to the nearest placement; groups centred on their centroid become
   packages (equal patterns share one, named `GBR_<pads>P_<W>x<H>`). Placements it cannot do alone
   (pads not centred, through-hole on the paste layer) get their own `GBR_<ref>` entry and are listed:
@@ -195,6 +195,5 @@ Click a row to select that part and zoom to it in the machine view.
 | CircuitCAM imported nothing from the same job | Known CircuitCAM limits: needs an extracted folder, ignores `.Z` members and step-repeat, needs `# CMP` comments, ignores `UNITS=MM`. |
 
 ### Keyboard: bottom tabs
-* **Ctrl+1 … Ctrl+7** open Info, Plots, Data, Gerber, Shapes, Files, Export (the shortcut is printed on
-  each tab). Ctrl+Tab / Ctrl+Shift+Tab still cycle. F1 stays Help; F2 / F3 / F5 stay rename / find /
+* **Ctrl+1 … Ctrl+7** open Info, Plots, Data, Gerber, Shapes, Files, Export (shown in each tab's tooltip). Ctrl+Tab / Ctrl+Shift+Tab still cycle. F1 stays Help; F2 / F3 / F5 stay rename / find /
   refresh inside the views.

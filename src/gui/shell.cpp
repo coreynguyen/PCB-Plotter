@@ -84,14 +84,14 @@ const ViewKind kTabOrder[] = {ViewKind::Notes, ViewKind::Plotter, ViewKind::Plac
 struct TabGroup { const char* name; ViewKind first; std::vector<ViewKind> members; const char* tip; };
 const std::vector<TabGroup>& tab_groups() {
     static const std::vector<TabGroup> g = {
-        {"Info", ViewKind::Notes, {ViewKind::Notes}, "Project info: customer, assembly, revisions, author, notes and revision history"},
-        {"Plots", ViewKind::Plotter, {ViewKind::Plotter}, "Board display: component locations, fiducials, manipulation"},
+        {"Info", ViewKind::Notes, {ViewKind::Notes}, "Project info and notes"},
+        {"Plots", ViewKind::Plotter, {ViewKind::Plotter}, "Placements on the board"},
         {"Data", ViewKind::Placements, {ViewKind::Placements, ViewKind::Bom, ViewKind::Components, ViewKind::Fiducials, ViewKind::Validation, ViewKind::Reports},
-         "Data: inspect and audit placements, BOM, part numbers & packages, fiducials, validation and reports (editing stays in Plots)"},   // R12 §3 (was "Components" / "Review")
-        {"Gerber", ViewKind::Gerber, {ViewKind::Gerber}, "Artwork layers, pads, component creation from pads"},
-        {"Shapes", ViewKind::Packages, {ViewKind::Packages}, "Package shapes: geometry, orientation and polarity markers"},
-        {"Files", ViewKind::Files, {ViewKind::Files}, "Project files and documents"},
-        {"Export", ViewKind::Machine, {ViewKind::Machine}, "Export layers, machine program configuration and generation (last step)"},
+         "Placements, BOM, validation, reports"},   // R12 §3 (was "Components" / "Review")
+        {"Gerber", ViewKind::Gerber, {ViewKind::Gerber}, "Gerber layers and pads"},
+        {"Shapes", ViewKind::Packages, {ViewKind::Packages}, "Package shapes"},
+        {"Files", ViewKind::Files, {ViewKind::Files}, "Project files"},
+        {"Export", ViewKind::Machine, {ViewKind::Machine}, "Machine programs"},
     };
     return g;
 }
@@ -2329,10 +2329,7 @@ static void draw_view_tabs(DocUI* u, float h, float W) {
     ImGui::PushFont(g_font_bold);
     for (auto& g : groups) tabw = std::max(tabw, ImGui::CalcTextSize(g.name).x + S(46));
     ImGui::PopFont();
-    // v28: keyboard hint (Ctrl+1 .. Ctrl+7) in small dim text at the right of each tab
-    const float hint_sz = std::round(ImGui::GetFontSize() * 0.74f);
-    const float hint_w = g_font->CalcTextSizeA(hint_sz, FLT_MAX, 0, "Ctrl+7").x;
-    tabw += hint_w + S(6);
+
     for (int ti = 0; ti < (int)groups.size(); ++ti) {
         const TabGroup& G = groups[ti];
         const int k = (int)G.first;
@@ -2351,7 +2348,7 @@ static void draw_view_tabs(DocUI* u, float h, float W) {
         if (hov && !act) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         char hint[16];
         std::snprintf(hint, sizeof hint, "Ctrl+%d", ti + 1);
-        if (hov) { std::string tip = std::string(name) + ": " + G.tip + "\n(" + hint + " opens it; Ctrl+Tab / Ctrl+Shift+Tab to cycle)"; tooltip(tip.c_str()); }
+        if (hov) { std::string tip = std::string(G.tip) + "  (" + hint + ")"; tooltip(tip.c_str()); }
         ImGui::PopID();
         const float hv = anim(ImGui::GetID("vtab") + (ImGuiID)k, hov ? 1.f : 0.f, 18.f);
         const float ac = anim(ImGui::GetID("vtabact") + (ImGuiID)k, act ? 1.f : 0.f, 14.f);
@@ -2367,10 +2364,8 @@ static void draw_view_tabs(DocUI* u, float h, float W) {
         icon_draw(dl, G.members.size() > 1 ? ui::Icon::Check : kViewIcons[k], ic, is, act ? 1.f : 0.85f);
         if (ac > 0.02f) { float cx = (a.x + b.x) * 0.5f, hw = (b.x - a.x - S(16)) * 0.5f * ac; dl->AddRectFilled(ImVec2(cx - hw, b.y - S(4)), ImVec2(cx + hw, b.y - S(1)), acc, S(2)); }
         if (act) ImGui::PushFont(g_font_bold);
-        dl->AddText(ImVec2(a.x + S(34) + (w - S(52) - hint_w - ts.x) * 0.5f, a.y + (b.y - a.y - ts.y) * 0.5f), act ? t.text : t.text_dim, name);
+        dl->AddText(ImVec2(a.x + S(34) + (w - S(46) - ts.x) * 0.5f, a.y + (b.y - a.y - ts.y) * 0.5f), act ? t.text : t.text_dim, name);
         if (act) ImGui::PopFont();
-        if (ti < 9) dl->AddText(g_font, hint_sz, ImVec2(b.x - S(7) - hint_w, a.y + (b.y - a.y - hint_sz) * 0.5f + S(1)),
-                                (t.text_dim & 0x00FFFFFF) | ((ImU32)(act ? 200 : 140) << 24), hint);
         if (clicked && !act) {
             ViewKind target = (ViewKind)k;
             if (G.members.size() > 1) { auto it = g_review_last.find(u->doc.get()); if (it != g_review_last.end()) target = it->second; }
