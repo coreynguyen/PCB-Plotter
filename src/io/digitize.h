@@ -88,6 +88,9 @@ struct DigitizeOptions {
     double raster_max_aspect = 10.0;
     double single_draw_min_width = 0.4; // single thick draw => pad if pen >= this
     double single_draw_max_aspect = 4.0;
+    // R30: paste / solder-mask layers have no traces, so every single stroke is a pad (fine-pitch QFP / SOIC
+    // pads drawn with a 0.3 mm pen were skipped as traces: thin pen, aspect 5). Aspect limit raster_max_aspect.
+    bool pad_layer = false;
     bool merge_stacked_flashes = true;
 };
 

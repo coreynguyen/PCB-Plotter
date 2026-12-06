@@ -5,6 +5,8 @@
 // ============================================================================
 #include "../src/core/placement_verify.h"
 #include "../src/core/placement_check.h"
+#include "../src/io/digitize.h"
+#include "../src/io/gerber.h"
 #include <cmath>
 #include <cstdio>
 
@@ -151,7 +153,23 @@ static void test_sides() {
     CHECK(r.alt_groups.empty());   // different sides never share a land
 }
 
+static void test_stroke_pads() {
+    // a fine-pitch pad drawn with a 0.3 mm pen (1.5 mm long): a trace on copper, a pad on paste / mask
+    const char* g = "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.300000*%\nD10*\nX0Y0D02*\nX0Y1200000D01*\nX500000Y0D02*\nX500000Y1200000D01*\nM02*\n";
+    gerber::Layer L;
+    gerber::ParseOptions po;
+    std::string err;
+    CHECK(gerber::parse(g, po, L, err));
+    digitize::DigitizeOptions o;
+    CHECK(digitize::extract_pads(L, o).pads.empty());
+    o.pad_layer = true;
+    const digitize::PadSet ps = digitize::extract_pads(L, o);
+    CHECK(ps.pads.size() == 2);
+    if (ps.pads.size() == 2) { CHECK(std::fabs(ps.pads[0].h - 1.5) < 1e-6 || std::fabs(ps.pads[0].w - 1.5) < 1e-6); }
+}
+
 int main() {
+    test_stroke_pads();
     test_sides();
     test_verify_aligned();
     test_vote();

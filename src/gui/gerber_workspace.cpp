@@ -806,6 +806,7 @@ private:
     // digitize
     dz::PadSet ps_;
     std::shared_ptr<gb::Layer> ps_layer_;
+    bool ps_padl_ = false;   // R30: built with DigitizeOptions::pad_layer
     std::vector<int> ps_hidden_;
     unsigned ps_crop_ = ~0u;
     int ps_index_ = -1;
@@ -1827,7 +1828,11 @@ void GerberWorkspace::clearance_click(Vec2 w) {
 // ===========================================================================
 dz::DigitizeOptions GerberWorkspace::dopt() const {
     dz::DigitizeOptions o;
-    if (act_ >= 0 && act_ < nlayers()) o.hidden_dcodes = doc->prj.layers[act_].hidden_dcodes;
+    if (act_ >= 0 && act_ < nlayers()) {
+        o.hidden_dcodes = doc->prj.layers[act_].hidden_dcodes;
+        const LayerRole r = doc->prj.layers[act_].role;
+        o.pad_layer = r == LayerRole::Paste || r == LayerRole::Mask;   // R30: strokes there are pads
+    }
     for (int i = 0; i < nlayers(); ++i)
         if (i != act_ && doc->prj.layers[i].role == LayerRole::Drill && glayer(i)) { o.drill = glayer(i); break; }
     return o;
@@ -1840,7 +1845,7 @@ bool GerberWorkspace::ensure_ps() {
     const std::vector<char>* cr = crop_of(act_);
     unsigned cg = cr ? crop_gen_ : 0;
     dz::DigitizeOptions o = dopt();
-    if (ps_layer_ == L && ps_index_ == act_ && ps_hidden_ == hid && ps_crop_ == cg && ps_drill_ == o.drill) return true;
+    if (ps_layer_ == L && ps_index_ == act_ && ps_hidden_ == hid && ps_crop_ == cg && ps_drill_ == o.drill && ps_padl_ == o.pad_layer) return true;
     if (cr) {
         gb::Layer f;
         f.aps = L->aps;
@@ -1851,7 +1856,7 @@ bool GerberWorkspace::ensure_ps() {
     } else {
         ps_ = dz::extract_pads(*L, o);
     }
-    ps_layer_ = L; ps_index_ = act_; ps_hidden_ = hid; ps_crop_ = cg; ps_drill_ = o.drill;
+    ps_layer_ = L; ps_index_ = act_; ps_hidden_ = hid; ps_crop_ = cg; ps_drill_ = o.drill; ps_padl_ = o.pad_layer;
     clear_buffer();
     return true;
 }
@@ -1913,6 +1918,7 @@ int GerberWorkspace::choose_pad_layer(const std::vector<Vec2>& quad) {
         if (layer_guess(r).side == 2) continue;   // inner layers: no component pads
         dz::DigitizeOptions o = dopt();
         o.hidden_dcodes = r.hidden_dcodes;
+        o.pad_layer = r.role == LayerRole::Paste || r.role == LayerRole::Mask;
         dz::PadSet ps = dz::extract_pads(*glayer(i), o);
         if (count_in(i, ps) > 0) return i;
     }
@@ -4354,6 +4360,7 @@ std::vector<Pad> GerberWorkspace::pads_in(int li, const std::vector<Vec2>& quad)
     } else {
         dz::DigitizeOptions o = dopt();
         o.hidden_dcodes = doc->prj.layers[li].hidden_dcodes;
+        o.pad_layer = doc->prj.layers[li].role == LayerRole::Paste || doc->prj.layers[li].role == LayerRole::Mask;
         const dz::PadSet ps = dz::extract_pads(*L, o);
         out = io::padset_board_pads(ps, lx(li), quad);
     }
