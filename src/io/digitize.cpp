@@ -371,8 +371,8 @@ PadSet extract_pads(const Layer& L, const DigitizeOptions& opt) {
             f.objs.assign(objs.begin(), objs.end());
             if (objs.size() == 1) {
                 // a single stroke: a pad only if the pen is thick and the stroke short
-                if (2 * std::min(s0.hw, s0.hh) < opt.single_draw_min_width) continue;
-                if (mx / std::max(mn, 1e-9) > opt.single_draw_max_aspect) continue;
+                if (!opt.pad_layer && 2 * std::min(s0.hw, s0.hh) < opt.single_draw_min_width) continue;
+                if (mx / std::max(mn, 1e-9) > (opt.pad_layer ? opt.raster_max_aspect : opt.single_draw_max_aspect)) continue;
                 f.raster = false;
                 f.shape = s0.round ? (std::fabs(w - h) < 0.02 ? PadShape::Round : PadShape::Oblong)
                                    : (std::fabs(w - h) < 0.02 ? PadShape::Square : PadShape::Rect);
