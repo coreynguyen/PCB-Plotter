@@ -626,10 +626,14 @@ private:
     // pads drawn with strokes / fills); flashes-only reading as the fallback. Visible objects only.
     std::vector<Vec2> pad_centres_in(int li, const std::vector<Vec2>& quad);
     std::vector<Pad> pads_in(int li, const std::vector<Vec2>& quad);   // board coords (pos, w/h, board rot)
-    void add_object_pads(int li, const std::vector<Vec2>& quad, std::vector<Pad>& out);   // R30: objects the pad finder missed
+    // R30: objects the pad finder missed; any = every visible dark object (silk, traces, outline) as a box (R31)
+    void add_object_pads(int li, const std::vector<Vec2>& quad, std::vector<Pad>& out, bool any = false);
     void glow_pad(ImDrawList* dl, const Pad& b, bool pin1 = false);     // selected-pad look (fill + halo + edge)
     int side_pad_layer(int side);                                        // 0 top / 1 bottom: paste, else outer copper
     void wz_auto_build();                                                // pads at every centroid (core build_packages_at_centroids)
+    void wz_go(const std::string& pkg);                                  // R31: show this shape (Prev / Next / list)
+    void wz_continue(const std::string& from);                           // R31: next open shape after `from`, or finish
+    void wz_confirm();                                                   // R31: Teach (pads selected) or Accept (auto shape)
     dz::DigitizeOptions dopt() const;
     std::vector<int> used_pads();
     std::vector<Pad> world_pads(const std::vector<Pad>& local, int layer) const;
@@ -1909,6 +1913,9 @@ int GerberWorkspace::choose_pad_layer(const std::vector<Vec2>& quad) {
         for (int j : ps.query(lb)) if (point_in_poly(ps.pads[j].c, lq)) ++n;
         return n;
     };
+    // R31 (QA 2026-12-06 §4): selection honours the active layer, always. Another layer is only chosen when
+    // no layer is active. The operator may box silkscreen, traces, outlines ...: see pads_in().
+    if (act_ >= 0 && act_ < nlayers() && glayer(act_)) return act_;
     if (act_ >= 0 && ensure_ps() && count_in(act_, ps_) > 0) return act_;
     // top-most first: the active layer, then list order (list top is drawn on top)
     for (int i = 0; i < nlayers(); ++i) {
@@ -3388,7 +3395,10 @@ void GerberWorkspace::draw_layers_panel() {
             // re-testing i == act_ at the Pop unbalanced the font stack: ImGui error recovery flashed the list red.
             const bool bold_row = i == act_;
             if (bold_row) ImGui::PushFont(g_font_bold);
-            std::string label = (i < 9 ? std::to_string(i + 1) + "  " : "   ") + L.name;
+            // R31 (QA §3): the original file name with its extension (.GTP says what the layer is)
+            std::string fname = L.path.empty() ? L.name : L.path.substr(L.path.find_last_of("/\\") == std::string::npos ? 0 : L.path.find_last_of("/\\") + 1);
+            if (fname.empty()) fname = L.name;
+            std::string label = (i < 9 ? std::to_string(i + 1) + "  " : "   ") + fname;
             if (ImGui::Selectable(label.c_str(), is_sel, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(0, S(20)))) {
                 ImGuiIO& io = ImGui::GetIO();
                 if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {   // R17c: double-click = show / hide
@@ -3421,15 +3431,7 @@ void GerberWorkspace::draw_layers_panel() {
                 if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("GLAYER")) { move_from = *(const int*)pl->Data; move_to = i; }
                 ImGui::EndDragDropTarget();
             }
-            if (ImGui::IsItemHovered() && !ImGui::IsMouseDragging(0)) {
-                const gb::Layer* G = glayer(i);
-                std::string tip = L.name + "\n" + role_name_u8(L.role) + ", " + side_badge(L) +
-                                  (G ? "\n" + std::to_string(G->objs.size()) + " objects" : std::string("\n(not parsed)")) +
-                                  (used_layers_.count(L.name) ? "\nAlready used to add components" : "") +
-                                  (i == act_ ? "\nActive layer: Add Component and alignment read their pads from here" : "") +
-                                  std::string("\nClick = make active \xC2\xB7 double-click = show / hide \xC2\xB7 Shift range \xC2\xB7 Ctrl toggle selection \xC2\xB7 Space = show / hide selected \xC2\xB7 right-click for options");
-                tooltip(tip.c_str());
-            }
+            if (ImGui::IsItemHovered() && !ImGui::IsMouseDragging(0)) tooltip(fname.c_str());
             if (ImGui::BeginPopupContextItem("##lctx")) {
                 if (!layer_selected(i)) { std::fill(lsel_.begin(), lsel_.end(), 0); lsel_[i] = 1; sel_layer_ = i; lsel_anchor_ = i; }
                 layer_menu_items(i);
@@ -4365,6 +4367,7 @@ std::vector<Pad> GerberWorkspace::pads_in(int li, const std::vector<Vec2>& quad)
         out = io::padset_board_pads(ps, lx(li), quad);
     }
     add_object_pads(li, quad, out);
+    if (out.empty()) add_object_pads(li, quad, out, true);   // R31: no pads: whatever geometry is in the box
     return out;
 }
 
@@ -4372,7 +4375,7 @@ std::vector<Pad> GerberWorkspace::pads_in(int li, const std::vector<Vec2>& quad)
 // becomes a pad too (stroked oblongs, painted fills, odd regions the pad finder skips): one stubborn pad
 // (D9) could not be selected at all. Overlapping objects merge into one pad (their bounding box); long
 // draws are traces, not pads, except on paste / mask layers.
-void GerberWorkspace::add_object_pads(int li, const std::vector<Vec2>& quad, std::vector<Pad>& out) {
+void GerberWorkspace::add_object_pads(int li, const std::vector<Vec2>& quad, std::vector<Pad>& out, bool any) {
     const gb::Layer* L = glayer(li);
     if (!L || quad.size() < 3) return;
     const Xform t = lx(li);
@@ -4398,8 +4401,8 @@ void GerberWorkspace::add_object_pads(int li, const std::vector<Vec2>& quad, std
         for (size_t i = 0, j = quad.size() - 1; i < quad.size(); j = i++)
             if ((quad[i].y > c.y) != (quad[j].y > c.y) && c.x < (quad[j].x - quad[i].x) * (c.y - quad[i].y) / (quad[j].y - quad[i].y) + quad[i].x) inside = !inside;
         if (!inside) continue;
-        if (std::max(wb.w(), wb.h()) > 12.0) continue;   // planes / outlines
-        if (o.kind == gb::Object::Draw || o.kind == gb::Object::Arc) {
+        if (!any && std::max(wb.w(), wb.h()) > 12.0) continue;   // planes / outlines
+        if (!any && (o.kind == gb::Object::Draw || o.kind == gb::Object::Arc)) {
             const double len = dist(o.a, o.b), wid = std::max(1e-6, std::min(lb.w(), lb.h()));
             if (!padlike && len > 3.0 * wid) continue;   // a trace
         }
@@ -4431,7 +4434,7 @@ void GerberWorkspace::add_object_pads(int li, const std::vector<Vec2>& quad, std
         return false;
     };
     for (auto& b : boxes) {
-        if (covered(b.center()) || touches(b)) continue;
+        if (!any && (covered(b.center()) || touches(b))) continue;
         Pad d;
         d.pos = b.center();
         d.w = std::max(0.05, b.w());
@@ -4491,7 +4494,7 @@ void GerberWorkspace::pa_rect(const BBox& w) {
     const std::vector<Pad> shp = pads_in(li, quad);
     std::vector<Vec2> pads;
     for (const Pad& d : shp) pads.push_back(d.pos);
-    if (pads.empty()) { gui::status("No pads of " + doc->prj.layers[li].name + " inside the box (pick the paste or copper layer)."); return; }
+    if (pads.empty()) { gui::status("Nothing of " + doc->prj.layers[li].name + " (active layer) inside the box."); return; }
     pa_.layer = li;
     pa_.shapes[{pa_.ref, pa_.image}] = shp;
     AlignRef r = make_align_ref(doc->prj, pa_.ref, pa_.image, pads);
@@ -4866,7 +4869,12 @@ bool GerberWorkspace::can_confirm() const {
     case Tool::FrameSel: return outline_ready();
     case Tool::PitchPick: return pt_.stage < 2 ? !pt_.sel.empty() : pt_.r.ok;
     case Tool::Detect: return dt_.stage == 0 ? dt_.sel.size() >= 2 : std::count(dt_.on.begin(), dt_.on.end(), (char)1) > 0;
-    case Tool::PkgWizard: return !wz_.need_align && wz_.comp >= 0 && !wz_.pads.empty();
+    case Tool::PkgWizard: {
+        if (wz_.need_align || wz_.comp < 0) return false;
+        if (!wz_.pads.empty()) return true;
+        auto it = doc->prj.packages.find(wz_.pkg);
+        return it != doc->prj.packages.end() && it->second.resolved_by == "gerber-auto" && !it->second.reviewed;
+    }
     default: return false;
     }
 }
@@ -4876,7 +4884,7 @@ const char* GerberWorkspace::confirm_label() const {
     case Tool::FrameSel: return "Confirm outline (then Board or Circuit)";
     case Tool::PitchPick: return pt_.stage == 0 ? "Confirm reference selection" : pt_.stage == 1 ? "Confirm second selection" : "Confirm: create linear array";
     case Tool::Detect: return dt_.stage == 0 ? "Confirm: find repeated circuits" : "Confirm: create nonlinear array";
-    case Tool::PkgWizard: return "Confirm: build package";
+    case Tool::PkgWizard: return wz_.pads.empty() ? "Accept shape" : "Teach shape";
     default: return "Confirm: create component";
     }
 }
@@ -4901,7 +4909,7 @@ void GerberWorkspace::confirm_action() {
         otype_open_ = true; refresh(); break;
     case Tool::PitchPick: if (pt_.stage < 2) pitch_confirm(); else pitch_apply(); break;
     case Tool::Detect: if (dt_.stage == 0) detect_run(); else detect_apply(); break;
-    case Tool::PkgWizard: wz_build(); break;
+    case Tool::PkgWizard: wz_confirm(); break;
     default: break;
     }
 }
@@ -5491,12 +5499,13 @@ void GerberWorkspace::enter_pkg_wizard(const std::string& start) {
     Project& p = doc->prj;
     ensure_package_entries(p);
     if (tool_ != Tool::PkgWizard) set_tool(Tool::PkgWizard);
-    if (!start.empty()) {
-        const auto q = wizard_queue(p);
-        if (std::find(q.begin(), q.end(), start) != q.end()) { p.pkg_wizard.current = start; p.pkg_wizard.placement = 0; }
-    }
-    wizard_resume(p);
+    if (!start.empty() && placements_using(p, start) > 0) { p.pkg_wizard.current = start; p.pkg_wizard.placement = 0; }
     wz_.need_align = !p.plot_aligned;
+    if (p.pkg_wizard.current.empty() || !p.packages.count(p.pkg_wizard.current) || placements_using(p, p.pkg_wizard.current) == 0) {
+        p.pkg_wizard.current.clear();
+        for (auto& it : teach_items(p)) if (teach_open(it.st)) { p.pkg_wizard.current = it.pkg; break; }
+    }
+    p.pkg_wizard.started = true;
     if (!wz_.need_align) wz_goto();
     refresh();
 }
@@ -5510,18 +5519,21 @@ void GerberWorkspace::wz_goto() {
     const Component& c = p.comps[wz_.comp];
     BBox b; b.add(c.pos - Vec2{4, 4}); b.add(c.pos + Vec2{4, 4});
     zoom_to(b, 0.05);
-    gui::status(wz_.pkg + ": box the pads of " + c.ref + " on the paste or copper layer (drag adds, Ctrl+drag removes), then Build.");
+    gui::status(wz_.pkg + " \xC2\xB7 " + c.ref + ": box its pads (Ctrl+drag removes), right-click teaches.");
 }
+
+static void erase_all_str(std::vector<std::string>& v, const std::string& s) { v.erase(std::remove(v.begin(), v.end(), s), v.end()); }
 
 void GerberWorkspace::wz_rect(const BBox& w, int mods) {
     if (wz_.need_align || wz_.comp < 0) return;
     std::vector<Vec2> quad = band_quad_;
     if (quad.empty()) quad = io::box_quad(w);
-    if (wz_.pads.empty()) { const int li = choose_pad_layer(quad); if (li >= 0 && li != act_) set_active(li); }
-    if (!ensure_ps()) { gui::status("Select a paste or copper Gerber layer in the Layers list first."); return; }
+    if (act_ < 0) { const int li = choose_pad_layer(quad); if (li >= 0) set_active(li); }   // R31: the active layer, always
+    if (!ensure_ps()) { gui::status("Click a Gerber layer in the Layers list first (it becomes the active layer)."); return; }
     int n = 0;
     std::vector<Pad> boxed = io::padset_board_pads(ps_, lx(act_), quad);   // R17a: same function as the tests
     add_object_pads(act_, quad, boxed);                                    // R30: pads the finder missed
+    if (boxed.empty()) add_object_pads(act_, quad, boxed, true);           // R31: any geometry of the active layer
     for (const Pad& pd : boxed) {
         auto same = [&](const Pad& q) { return dist(q.pos, pd.pos) < 0.01; };
         if (mods & 2) { const size_t b0 = wz_.pads.size(); wz_.pads.erase(std::remove_if(wz_.pads.begin(), wz_.pads.end(), same), wz_.pads.end()); n += (int)(b0 - wz_.pads.size()); }
@@ -5547,21 +5559,78 @@ void GerberWorkspace::wz_build() {
     pk.description = "Built from Gerber pads at " + c.ref;
     const std::string name = wz_.pkg;
     const Vec2 pc = package_pad_centre(pk);   // pad centre vs centroid (package coords)
-    doc->checkpoint("Build package " + name + " from Gerber");
-    const int n = assign_package_geometry(p, name, pk, "gerber");
-    wizard_mark_done(p, name);
-    doc->changed(ui::CH_GEOMETRY);
-    // R17a: the result stays on screen (the built pads are drawn on every placement); Next moves on
-    wz_.built = name;
-    wz_.result = name + ": " + std::to_string(pk.pads.size()) + " pads, " + std::to_string(n) + " placement(s)" +
-                 (std::hypot(pc.x, pc.y) < 0.005 ? std::string() : ", pad centre off " + digitize::fmt_mm(std::hypot(pc.x, pc.y), 3) + " mm") + ".";
-    wz_.pads.clear();
-    undo_toast(name + ": " + std::to_string(pk.pads.size()) + " pads from " + c.ref + ", applied to " + std::to_string(n) + " placement(s)  \xC2\xB7  Ctrl+Z undoes");
-    if (p.pkg_wizard.current.empty()) gui::status("All packages resolved. Orientation and polarity markers can be corrected in the Shapes tab.", ToastKind::Success);
-    else {   // R22b (REVIEW_V21 §7 step 9): continue with the next unassigned package right away
-        wizard_resume(p);
-        if (!p.pkg_wizard.current.empty() && p.pkg_wizard.current != name) wz_goto();
+    // R31 (QA §6): a placeholder shape (GBR_...) whose pads equal an existing shape joins it instead of
+    // becoming a duplicate (origin may differ by up to 0.1 mm; the placement origin is not moved)
+    if (p.packages.count(name)) pk.smt = p.packages[name].smt;
+    std::string same = pkg_find_similar(p, pk, PkgMatchTol{}, name);
+    if (!same.empty() && (p.packages[same].pads.empty() || placements_using(p, same) == 0)) same.clear();
+    doc->checkpoint("Teach shape " + name);
+    const bool mount_other = p.packages[name].mount_other, smt = p.packages[name].smt;
+    int n = 0;
+    std::string shown = name;
+    if (!same.empty() && name.rfind("GBR_", 0) == 0) {
+        n = pkg_merge(p, same, {name});
+        erase_all_str(p.pkg_wizard.skipped, name);
+        if (std::find(p.pkg_wizard.done.begin(), p.pkg_wizard.done.end(), same) == p.pkg_wizard.done.end()) p.pkg_wizard.done.push_back(same);
+        shown = same;
+    } else {
+        n = assign_package_geometry(p, name, pk, "gerber");
+        p.packages[name].reviewed = true;
+        p.packages[name].smt = smt;
+        p.packages[name].mount_other = mount_other;
+        wizard_mark_done(p, name);
     }
+    doc->changed(ui::CH_GEOMETRY);
+    wz_.built = shown;
+    wz_.result = shown == name
+        ? name + ": " + std::to_string(pk.pads.size()) + " pads, " + std::to_string(n) + " placement(s)" +
+              (std::hypot(pc.x, pc.y) < 0.005 ? std::string() : ", pad centre off " + digitize::fmt_mm(std::hypot(pc.x, pc.y), 3) + " mm") + "." +
+              (same.empty() ? std::string() : " Same pads as " + same + ".")
+        : name + " = " + same + " (same pads): " + std::to_string(n) + " placement(s) moved to it.";
+    wz_.pads.clear();
+    undo_toast(wz_.result + "  \xC2\xB7  Ctrl+Z undoes");
+    wz_continue(name);
+}
+
+void GerberWorkspace::wz_go(const std::string& pkg) {
+    Project& p = doc->prj;
+    p.pkg_wizard.current = pkg;
+    p.pkg_wizard.placement = 0;
+    p.pkg_wizard.started = true;
+    p.dirty = true;
+    wz_.built.clear();
+    wz_goto();
+}
+
+void GerberWorkspace::wz_continue(const std::string& from) {
+    const auto items = teach_items(doc->prj);
+    int k = -1;
+    for (int i = 0; i < (int)items.size(); ++i) if (items[i].pkg == from) k = i;
+    for (int step = 1; step <= (int)items.size(); ++step) {
+        const auto& it = items[(std::max(k, -1) + step + items.size()) % items.size()];
+        if (teach_open(it.st) && it.pkg != from) { wz_go(it.pkg); return; }
+    }
+    if (unnamed_placements(doc->prj) > 0) { wz_.pkg.clear(); wz_.comp = -1; return; }
+    // R31 (QA §5.4): nothing left: the session ends by itself
+    doc->prj.pkg_wizard.current.clear();
+    set_tool(Tool::Select);
+    const auto dup = pkg_similar_groups(doc->prj);
+    gui::status("All shapes taught (" + std::to_string(items.size()) + ")." +
+                (dup.empty() ? std::string(" Check them in the Shapes tab.") : " " + std::to_string(dup.size()) + " look alike: Shapes tab > Merge similar packages."),
+                ToastKind::Success);
+}
+
+void GerberWorkspace::wz_confirm() {
+    Project& p = doc->prj;
+    if (!wz_.pads.empty()) { wz_build(); return; }
+    auto it = p.packages.find(wz_.pkg);
+    if (it == p.packages.end() || it->second.resolved_by != "gerber-auto" || it->second.reviewed) return;
+    doc->checkpoint("Accept shape " + wz_.pkg);
+    it->second.reviewed = true;
+    wizard_mark_done(p, wz_.pkg);
+    doc->changed(ui::CH_GEOMETRY);
+    wz_.result = wz_.pkg + " accepted.";
+    wz_continue(wz_.pkg);
 }
 
 void GerberWorkspace::wz_auto_build() {
@@ -5591,8 +5660,8 @@ void GerberWorkspace::wz_auto_build() {
                  (left.empty() ? std::string() : " By hand: " + left);
     undo_toast(r.summary() + "  \xC2\xB7  Ctrl+Z undoes");
     wz_.built.clear();
-    wizard_resume(p);
-    wz_goto();
+    p.pkg_wizard.current.clear();
+    wz_continue("");
 }
 
 void GerberWorkspace::draw_wz_overlay(ImDrawList* dl) {
@@ -5650,112 +5719,165 @@ static ImVec2 card_pos(ImVec2 base, ImVec2& off, ImVec2 area0, ImVec2 area1, flo
     return p;
 }
 
-// R30: "Teach Shapes" card, kept short: package, pads, Teach; the rest in one row.
+// R31 (QA 2026-12-06 §5): Teach Shapes card. One line says what mode it is in; Prev / Recenter / Next walk the
+// shapes (any of them, taught ones too); Teach & Continue (or right-click) teaches or accepts and moves on;
+// Undo / Clear / Skip; mounting type; Finish & Exit. Progress is in the project, so it resumes where it was.
 void GerberWorkspace::draw_wz_card() {
     if (tool_ != Tool::PkgWizard) return;
     const GTheme& T = th();
     Project& p = doc->prj;
-    const float cw = S(340);
+    const float cw = S(350);
     ImGui::SetCursorScreenPos(card_pos(ImVec2(pos_.x + size_.x - cw - S(12), pos_.y + S(56)), wz_.card_off, pos_, pos_ + size_, cw));
     ImGui::PushStyleColor(ImGuiCol_ChildBg, col_alpha(T.panel, 0.96f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, S(10));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(S(12), S(10)));
     ImGui::BeginChild("##wzcard", ImVec2(cw, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_Border | ImGuiChildFlags_AlwaysUseWindowPadding);
     card_drag_handle("##wzdrag", wz_.card_off, ImGui::GetContentRegionAvail().x - S(24), ImGui::GetFontSize() + S(2));
-    const PkgResolveReport rep = package_report(p);
-    const int total = (int)rep.entries.size();
+    const auto items = teach_items(p);
+    int done = 0, open = 0, cur = -1;
+    for (int i = 0; i < (int)items.size(); ++i) {
+        if (teach_open(items[i].st)) ++open; else ++done;
+        if (items[i].pkg == wz_.pkg) cur = i;
+    }
+    const int unnamed = unnamed_placements(p);
     ImGui::PushFont(g_font_bold);
     ImGui::TextUnformatted("Teach Shapes");
     ImGui::PopFont();
     ImGui::SameLine();
-    ImGui::TextDisabled("%d/%d", rep.resolved, total);
-    if (ImGui::IsItemHovered()) {
-        std::string t;
-        for (auto& e : rep.entries) if (!e.resolved) t += e.name + " (" + std::to_string(e.placements) + ")\n";
-        tooltip(t.empty() ? "All done" : ("To do:\n" + t).c_str());
-    }
+    ImGui::TextDisabled("%d / %d", done, (int)items.size());
     ImGui::SameLine(ImGui::GetContentRegionMax().x - S(20));
-    if (ImGui::SmallButton("x##wzx")) { set_tool(Tool::Select); ImGui::EndChild(); ImGui::PopStyleVar(2); ImGui::PopStyleColor(); return; }
-    tooltip("Close (progress is kept)");
-    ImGui::ProgressBar(total ? (float)rep.resolved / total : 1.f, ImVec2(-1, S(4)), "");
-
+    bool close = ImGui::SmallButton("x##wzx");
+    tooltip("Finish & exit (progress is kept)");
+    ImGui::ProgressBar(items.empty() ? 0.f : (float)done / items.size(), ImVec2(-1, S(4)), "");
     const float avail = ImGui::GetContentRegionAvail().x, gap = ImGui::GetStyle().ItemSpacing.x;
+    auto mode = [&](const char* t, ImU32 c) { ImGui::PushStyleColor(ImGuiCol_Text, c); ImGui::TextUnformatted(t); ImGui::PopStyleColor(); };
+
     if (wz_.need_align) {
-        ImGui::PushStyleColor(ImGuiCol_Text, T.warn);
-        ImGui::TextWrapped("Align the plot to the Gerbers first.");
-        ImGui::PopStyleColor();
+        mode("Align the placements to the Gerber first.", T.warn);
         const float bw = (avail - gap) / 2;
         if (button("Align Plot", Icon::Link, true, ImVec2(bw, 0))) { wz_resume_ = true; enter_plot_align(); }
         ImGui::SameLine();
-        if (button("Already aligned", Icon::Check, false, ImVec2(bw, 0))) { p.plot_aligned = true; p.dirty = true; wz_.need_align = false; wz_goto(); }
-    } else if (p.pkg_wizard.current.empty() && rep.unresolved == 0 && centroid_pad_targets(p) == 0) {
-        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(T.ok), "All shapes taught.");
-    } else {
-        if (p.pkg_wizard.current.empty() || wz_.pkg != p.pkg_wizard.current) {
-            if (wz_.built.empty()) { wizard_resume(p); wz_goto(); }
+        if (button("Already aligned", Icon::Check, false, ImVec2(bw, 0))) { p.plot_aligned = true; p.dirty = true; wz_.need_align = false; wz_continue(""); }
+    } else if (unnamed > 0 && (wz_.pkg.empty() || wz_.comp < 0)) {
+        // step 1: placements without a shape name (centroid-only XY data)
+        mode("Automatic detection", T.accent);
+        ImGui::TextWrapped("%d placement(s) have no shape name.", unnamed);
+        if (button(("Auto from pads (" + std::to_string(unnamed) + ")").c_str(), Icon::Wand, true, ImVec2(-1, 0))) wz_auto_build();
+        tooltip("Detect each placement's pads around its centroid; equal patterns share one shape. You review the result.");
+        if (button("Teach each by hand", Icon::Digitize, false, ImVec2(-1, 0))) {
+            doc->checkpoint("Name shapes by reference");
+            name_by_reference(p);
+            doc->changed(ui::CH_GEOMETRY);
+            wz_continue("");
         }
-        const auto q = wizard_queue(p);
+        tooltip("One shape per placement (GBR_<ref>), taught one by one");
+    } else if (items.empty() || cur < 0 || wz_.comp < 0) {
+        mode(open ? "Pick a shape" : "Completed", open ? T.accent : T.ok);
+        if (open && button("Continue", Icon::ArrowRight, true, ImVec2(-1, 0))) wz_continue("");
+    } else {
+        const TeachItem& ti = items[cur];
+        Package* pk = p.packages.count(wz_.pkg) ? &p.packages[wz_.pkg] : nullptr;
+        char mb[96];
+        switch (ti.st) {
+        case TeachState::Auto: std::snprintf(mb, sizeof mb, "Reviewing auto-detected (%d%% sure)", (int)std::lround(ti.conf * 100)); mode(mb, T.warn); break;
+        case TeachState::Taught: mode("Taught \xC2\xB7 box pads to re-teach", T.ok); break;
+        case TeachState::Ready: mode("From library / CAD \xC2\xB7 box pads to replace", T.ok); break;
+        case TeachState::Skipped: mode("Skipped \xC2\xB7 manual teaching", T.text_dim); break;
+        default: mode("Manual teaching", T.accent); break;
+        }
+        // shape list: every shape with its state
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::BeginCombo("##wzpkg", (wz_.pkg + "  (" + std::to_string(placements_using(p, wz_.pkg)) + ")").c_str(), ImGuiComboFlags_HeightLarge)) {
-            for (auto& n : q) {
-                const bool sk = std::find(p.pkg_wizard.skipped.begin(), p.pkg_wizard.skipped.end(), n) != p.pkg_wizard.skipped.end();
-                if (ImGui::Selectable((n + (sk ? "  (skipped)" : "")).c_str(), n == wz_.pkg)) { p.pkg_wizard.current = n; p.pkg_wizard.placement = 0; p.dirty = true; wz_.built.clear(); wz_.result.clear(); wz_goto(); }
+        char lab[160];
+        std::snprintf(lab, sizeof lab, "%s  \xC2\xB7  %d placement%s  \xC2\xB7  %s", wz_.pkg.c_str(), ti.uses, ti.uses == 1 ? "" : "s", teach_state_name(ti.st));
+        if (ImGui::BeginCombo("##wzpkg", lab, ImGuiComboFlags_HeightLarge)) {
+            for (auto& it : items) {
+                char b[160];
+                std::snprintf(b, sizeof b, "%-24s %4d   %s", it.pkg.c_str(), it.uses, teach_state_name(it.st));
+                if (ImGui::Selectable(b, it.pkg == wz_.pkg)) wz_go(it.pkg);
             }
             ImGui::EndCombo();
         }
         if (wz_.comp >= 0 && wz_.comp < (int)p.comps.size()) {
             const Component& c = p.comps[wz_.comp];
-            ImGui::TextDisabled("%s  \xC2\xB7  %s\xC2\xB0%s  \xC2\xB7  %d pad(s) selected", c.ref.c_str(), digitize::fmt_mm(c.rot, 1).c_str(),
-                                c.side == Side::Bottom ? " bot" : "", (int)wz_.pads.size());
+            ImGui::Text("%s", c.ref.c_str());
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s\xC2\xB0%s \xC2\xB7 %d selected", digitize::fmt_mm(c.rot, 1).c_str(), c.side == Side::Bottom ? " bot" : "", (int)wz_.pads.size());
         }
-        const int nuse = placements_using(p, wz_.pkg);
-        const std::string bl = "Teach  (" + std::to_string(nuse) + " placement" + (nuse == 1 ? "" : "s") + ")";
-        if (button(bl.c_str(), Icon::Check, true, ImVec2(-1, 0), !wz_.pads.empty() && wz_.comp >= 0)) wz_build();
-        tooltip("Build the shape from the selected pads (Enter)");
-        const float bw = (avail - 2 * gap) / 3;
-        if (button("Next", Icon::ArrowRight, false, ImVec2(bw, 0))) {
-            if (!wz_.built.empty()) { wz_.built.clear(); wz_.result.clear(); wizard_resume(p); wz_goto(); }
-            else { ++p.pkg_wizard.placement; wz_goto(); }
+        // mounting type (QA §5.3)
+        if (pk) {
+            int mt = pk->mount_other ? 2 : pk->smt ? 0 : 1;
+            const int was = mt;
+            ImGui::RadioButton("SMT", &mt, 0); ImGui::SameLine();
+            ImGui::RadioButton("Through-hole", &mt, 1); ImGui::SameLine();
+            ImGui::RadioButton("Other", &mt, 2);
+            if (mt != was) {
+                doc->checkpoint("Mounting type " + wz_.pkg);
+                pk->smt = mt == 0;
+                pk->mount_other = mt == 2;
+                p.dirty = true;
+                doc->changed(ui::CH_GEOMETRY);
+            }
         }
-        tooltip(wz_.built.empty() ? "Another placement of this package" : "Next package");
+        const float b3 = (avail - 2 * gap) / 3;
+        if (button("Prev", Icon::ArrowLeft, false, ImVec2(b3, 0), cur > 0)) wz_go(items[cur - 1].pkg);
+        tooltip("Previous shape");
         ImGui::SameLine();
-        if (button("Skip", Icon::ArrowDown, false, ImVec2(bw, 0))) { wizard_skip(p, wz_.pkg); wz_.built.clear(); wz_goto(); }
-        tooltip("Do this package later");
+        if (button("Recenter", Icon::ZoomAll, false, ImVec2(b3, 0))) { ++p.pkg_wizard.placement; wz_goto(); }
+        tooltip("Show another placement of this shape");
         ImGui::SameLine();
-        if (button("Clear", Icon::Undo, false, ImVec2(bw, 0), !wz_.pads.empty())) wz_.pads.clear();
+        if (button("Next", Icon::ArrowRight, false, ImVec2(b3, 0), cur + 1 < (int)items.size())) wz_go(items[cur + 1].pkg);
+        tooltip("Next shape");
+        if (button("Undo", Icon::Undo, false, ImVec2(b3, 0), doc->can_undo())) { doc->undo(); wz_.pads.clear(); wz_.result.clear(); wz_goto(); }
+        tooltip("Undo the last change (Ctrl+Z)");
+        ImGui::SameLine();
+        if (button("Clear", Icon::Delete, false, ImVec2(b3, 0), !wz_.pads.empty())) wz_.pads.clear();
         tooltip("Clear the selected pads");
-        // automatic helpers, only when they can do something
+        ImGui::SameLine();
+        if (button("Skip", Icon::ArrowDown, false, ImVec2(b3, 0), ti.st == TeachState::ToDo || ti.st == TeachState::Auto)) {
+            const std::string n = wz_.pkg;
+            erase_all_str(p.pkg_wizard.skipped, n);
+            p.pkg_wizard.skipped.push_back(n);
+            p.dirty = true;
+            wz_continue(n);
+        }
+        tooltip("Do this one later");
+        const bool accept = wz_.pads.empty() && ti.st == TeachState::Auto;
+        const bool can = !wz_.pads.empty() || accept;
+        if (button(accept ? "Accept & Continue" : "Teach & Continue", Icon::Check, true, ImVec2(-1, 0), can)) wz_confirm();
+        tooltip(accept ? "The detected shape is right (right-click)" : "Teach the selected pads (right-click)");
+    }
+    if (!wz_.need_align && (unnamed == 0 || wz_.comp >= 0)) {
         const int nt = centroid_pad_targets(p);
-        if (nt > 0 || rep.unresolved) {
-            ImGui::Separator();
-            const int nb = (nt > 0) + (rep.unresolved > 0);
-            const float aw = nb == 2 ? (avail - gap) / 2 : avail;
-            if (nt > 0) {
-                if (button(("Auto from pads (" + std::to_string(nt) + ")").c_str(), Icon::Wand, false, ImVec2(aw, 0))) wz_auto_build();
-                tooltip("Teach every placement from the pads around its centroid");
-                if (nb == 2) ImGui::SameLine();
+        int todo = 0;
+        for (auto& it : items) if (it.st == TeachState::ToDo || it.st == TeachState::Skipped) ++todo;
+        const int nb = (nt > 0) + (todo > 0);
+        const float aw = nb == 2 ? (avail - gap) / 2 : avail;
+        if (nt > 0) {
+            if (button(("Auto from pads (" + std::to_string(nt) + ")").c_str(), Icon::Wand, false, ImVec2(aw, 0))) wz_auto_build();
+            tooltip("Detect the remaining shapes from the pads at each centroid");
+            if (nb == 2) ImGui::SameLine();
+        }
+        if (todo > 0) {
+            if (button("From library", Icon::PackageEditor, false, ImVec2(aw, 0))) {
+                doc->checkpoint("Shapes from library");
+                const PkgResolveReport rr = auto_resolve_packages(p, master_package_library(), true);
+                if (rr.changed) doc->changed(ui::CH_GEOMETRY);
+                wz_.result = rr.summary();
+                wz_continue(wz_.pkg);
             }
-            if (rep.unresolved) {
-                if (button("From library", Icon::PackageEditor, false, ImVec2(aw, 0))) {
-                    doc->checkpoint("Auto-resolve packages");
-                    const PkgResolveReport rr = auto_resolve_packages(p, master_package_library(), true);
-                    if (rr.changed) doc->changed(ui::CH_GEOMETRY);
-                    wz_.result = rr.summary();
-                    wizard_resume(p);
-                    if (!wz_.need_align) wz_goto();
-                }
-                tooltip("Use matching library shapes and built-in templates");
-            }
+            tooltip("Use library shapes, equivalent names and built-in templates where they exist");
         }
     }
     if (!wz_.result.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, T.ok);
+        ImGui::PushStyleColor(ImGuiCol_Text, T.text_dim);
         ImGui::TextWrapped("%s", wz_.result.c_str());
         ImGui::PopStyleColor();
     }
+    if (button("Finish & Exit", Icon::None, false, ImVec2(-1, 0))) close = true;
     ImGui::EndChild();
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
+    if (close) { set_tool(Tool::Select); gui::status("Teach Shapes closed; progress is kept.", ToastKind::Info); }
 }
 
 // Wine screenshot hook (R16b verification): PCBP_TEST_R16B="pkg=NAME;aligned=1;box=x0,y0,x1,y1;build=0|1;log=Z:\path"
@@ -6110,8 +6232,8 @@ void GerberWorkspace::vf_rect(const BBox& w) {
     if (!vf_.box_mode) { zoom_to(w, 0.02); return; }
     if (vf_.sel < 0 || vf_.sel >= (int)vf_.rep.results.size()) { gui::status("Select the placement in the list first, then box its pads."); return; }
     const VerifyResult r = vf_.rep.results[vf_.sel];
-    const int li = side_pad_layer(r.bottom ? 1 : 0);
-    if (li < 0) { gui::status("No paste / copper layer for that side.", ToastKind::Warning); return; }
+    const int li = (act_ >= 0 && act_ < nlayers() && glayer(act_)) ? act_ : side_pad_layer(r.bottom ? 1 : 0);   // R31: active layer
+    if (li < 0) { gui::status("Click a Gerber layer first.", ToastKind::Warning); return; }
     const std::vector<Vec2> quad = band_quad_.empty() ? io::box_quad(w) : band_quad_;
     std::vector<Vec2> c;
     for (const Pad& d : pads_in(li, quad)) c.push_back(d.pos);

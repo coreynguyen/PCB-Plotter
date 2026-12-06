@@ -146,6 +146,9 @@ Value package_to_json(const Package& p) {
     if (p.polarity_set) o.set("pol", 1);      // R15 polarity-marker model (absent = pre-R15 file -> migrate on load)
     if (p.tape_rot) o.set("tape_rot", p.tape_rot);               // R16b feeder / tape orientation
     if (!p.resolved_by.empty()) o.set("resolved_by", p.resolved_by);
+    if (p.auto_conf > 0) o.set("auto_conf", p.auto_conf);
+    if (p.reviewed) o.set("reviewed", true);
+    if (p.mount_other) o.set("mount_other", true);
     if (!p.mach.empty() || p.mach_assigned) {   // R24b machine data overrides
         Value m = Value::object();
         const auto& q = p.mach;
@@ -189,6 +192,9 @@ Package package_from_json(const Value& o) {
     if (o.has("pol")) p.polarity_set = true;  // R15 (pre-R15 projects are migrated in project_from_json)
     p.tape_rot = ((o["tape_rot"].i() % 360) + 360) % 360 / 90 * 90;   // R16b
     p.resolved_by = o["resolved_by"].str();
+    p.auto_conf = o["auto_conf"].num();
+    p.reviewed = o["reviewed"].b();
+    p.mount_other = o["mount_other"].b();
     if (o.has("mach")) {   // R24b
         const Value& m = o["mach"];
         p.mach.nozzle = m["noz"].i(); p.mach.tape_w = m["tw"].i(); p.mach.pitch = m["pitch"].i(); p.mach.type_code = m["type"].i();

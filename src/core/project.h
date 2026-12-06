@@ -108,6 +108,12 @@ struct Package {
     int tape_rot = 0;
     // How the graphics were obtained ("" = CAD / user / unknown; "template:<id>", "library", "gerber").
     std::string resolved_by;
+    // R31: "gerber-auto" shapes (Teach Shapes > Auto from pads) carry a detection confidence 0..1 (lowest is
+    // reviewed first); reviewed = accepted by the operator. mount_other: neither SMT nor through-hole
+    // (press-fit, hand-placed hardware ...), smt = false then.
+    double auto_conf = 0;
+    bool reviewed = false;
+    bool mount_other = false;
     // R24b machine component data (core/machine_assign.h): USER OVERRIDES only, field by field (0 / "" = use the
     // suggestion computed from package code + body). `mach_assigned` = the user ran / accepted "Assign machine data".
     struct MachineOverride {
