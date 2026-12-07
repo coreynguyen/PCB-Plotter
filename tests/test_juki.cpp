@@ -389,7 +389,9 @@ static void check_panels() {
                 for (const auto& q : pts) f |= std::hypot(q.first - s.x, q.second - s.y) < 2e-4;
                 CHECK(f, "panel %d %s circuit %d (%.3f,%.3f) not reproduced", kind, s.ref.c_str(), s.circuit, s.x, s.y);
             }
-            for (const auto& q : o.pl) CHECK((q.flag & 0x40) != 0, "panel %d placement attribute", kind);
+            // R34: H8H placements carry no "Placement" bit (the HLC optimizer deletes them with it); H7H keeps it
+            for (const auto& q : o.pl) CHECK(((q.flag & 0x40) != 0) == (v == pj::HlcVariant::H7H), "panel %d placement attribute", kind);
+            if (v == pj::HlcVariant::H8H) CHECK(buf.size() > 486 + 2772 && buf[486 + 39] == 1 && buf[486 + 2772] == 2, "panel %d optimizer +39/+2772", kind);
         }
     }
     // A panel that is not a step & repeat of circuit 1 is refused, not mis-written.

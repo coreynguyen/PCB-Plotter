@@ -206,6 +206,16 @@ static size_t first_diff(const std::vector<uint8_t>& a, const std::vector<uint8_
     for (size_t i = 0; i < n; ++i) if (a[i] != b[i]) return i;
     return a.size() == b.size() ? (size_t)-1 : n;
 }
+// R34: what today's HLC editor writes where the older resaves differ: optimizer +39 = 1, +2772 = 2 and no
+// placement "Placement" bit (+27 bit 6; with it the optimizer deletes every placement)
+static std::vector<uint8_t> r34_expect(std::vector<uint8_t> v, bool opt_bytes = true) {
+    if (v.size() < 486 + 4328) return v;
+    if (opt_bytes) { v[486 + 39] = 1; v[486 + 2772] = 2; }
+    const uint32_t a = v[38 + 16 * 3] | v[39 + 16 * 3] << 8 | v[40 + 16 * 3] << 16 | (uint32_t)v[41 + 16 * 3] << 24;
+    const uint32_t rs = v[46 + 16 * 3] | v[47 + 16 * 3] << 8, n = v[50 + 16 * 3] | v[51 + 16 * 3] << 8;
+    for (uint32_t i = 0; i < n && a + rs * i + 28 < v.size(); ++i) v[a + rs * i + 27] &= ~0x40;
+    return v;
+}
 static void test_juki_resaves(PluginRegistry& r) {
     std::printf("== JUKI resaves\n");
     const std::string dir = "tests/data/hlc/juki_resave/";
@@ -220,7 +230,7 @@ static void test_juki_resaves(PluginRegistry& r) {
         if (pt < 0) continue;
         std::vector<uint8_t> b;
         CHECK(export_point(r, q, pt, "juki.h8h", b));
-        const size_t d = first_diff(src, b);
+        const size_t d = first_diff(r34_expect(src), b);
         CHECK(d == (size_t)-1);
         std::printf("  %-14s import->export %s", f, d == (size_t)-1 ? "byte-identical\n" : "differs at ");
         if (d != (size_t)-1) std::printf("%zu (%zu vs %zu B)\n", d, src.size(), b.size());
@@ -229,7 +239,9 @@ static void test_juki_resaves(PluginRegistry& r) {
         q.model.points[(size_t)pt].machine.options.erase("juki.h8h.raw");
         std::vector<uint8_t> c;
         CHECK(export_point(r, q, pt, "juki.h8h", c, {{"juki.line_name", "Demo SMT Assembly"}}));
-        const size_t dc = first_diff(src, c);
+        // R34: today's HLC editor writes optimizer +39 = 1, +2772 = 2 (these older resaves have 0 / 0)
+        const auto src2 = r34_expect(src);
+        const size_t dc = first_diff(src2, c);
         CHECK(dc == (size_t)-1);
         if (dc != (size_t)-1) std::printf("    writer alone differs at %zu\n", dc);
         // the user's Matrix / Non-Matrix resaves repeat a full-size board 2x2: only
@@ -266,7 +278,8 @@ static void test_juki_resaves(PluginRegistry& r) {
                            {{"juki.line_name", "Demo SMT Assembly"}, {"juki.timestamp", std::to_string(
                                (uint32_t)ref[5760 + 34] | (uint32_t)ref[5760 + 35] << 8 | (uint32_t)ref[5760 + 36] << 16 |
                                (uint32_t)ref[5760 + 37] << 24)}}));
-        const size_t d = first_diff(ref, b);
+        const auto ref2 = r34_expect(ref);
+        const size_t d = first_diff(ref2, b);
         CHECK(d == (size_t)-1);
         std::printf("  pcbp_v11 -> export vs JUKI single: %s", d == (size_t)-1 ? "byte-identical\n" : "differs at ");
         if (d != (size_t)-1) std::printf("%zu\n", d);
@@ -277,7 +290,7 @@ static void test_juki_resaves(PluginRegistry& r) {
 static void test_supply_angle(PluginRegistry& r) {
     std::printf("== H8H supply angle\n");
     const std::string src = "tests/data/hlc/juki_resave/single.h8h";
-    const auto orig = slurp(src);
+    const auto orig = r34_expect(slurp(src));   // R34: no placement bit 6, optimizer +39 / +2772 set
     Project q;
     CHECK(imp(r, "juki.hlc", src, q));
     const int pt = q.point_index(kSmdSide1);

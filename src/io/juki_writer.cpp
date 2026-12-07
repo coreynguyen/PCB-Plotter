@@ -465,6 +465,9 @@ void h8h_fill_block(int k, int cfg, uint8_t* p, size_t n) {
             for (size_t i = 0; i < sizeof a; ++i) set(i, a[i]);
             for (size_t i = 14; i < 18; ++i) set(i, 1);
             set(2759, 1); set(2788, 100); set(2791, 156); set(4464, 156);
+            // R34 (user bisect 2026-12-07): the current HLC editor writes +39 = 1 and +2772 = 2; with
+            // 0 / 0 its optimizer crashes once placements reach it (X1 works, X2 crashes). Meaning unknown.
+            set(39, 1); set(2772, 2);
             break;
         }
         case 1:
@@ -511,6 +514,7 @@ void h8h_fill_block(int k, int cfg, uint8_t* p, size_t n) {
 // Bytes of blocks 1/2 that the writer derives from the job; the residual patch
 // (juki.h8h.raw) never touches them, so edits made in the app win.
 bool h8h_protected(int k, size_t o) {
+    if (k == 0 && (o == 39 || o == 2772)) return true;   // R34: optimizer bytes the HLC optimizer needs (crash with 0)
     if (k == 1) {
         if (o >= 21 && o < 54) return true;
         static const int modeled[] = {0, 1, 2, 4, 6, 11};
@@ -1264,9 +1268,13 @@ bool write_hlc_variant(const MachineJob& job, HlcVariant v, std::vector<uint8_t>
         put_i32(out, r + 12, to_raw_len(p.y));
         put_i16(out, r + 16, to_raw_ang(p.rot));
         put_u8(out, r + 18, 4);
-        // +27 (PlacementDataConvert): bit0 skip, bit3 area (local) fiducial, bit6
-        // "Placement" attribute (place, not adhesive-only) — H7H/H8H only.
-        uint16_t flags = (uint16_t)((p.skip ? 1 : 0) + (place_pair[i] >= 0 ? 8 : 0) + (L.place_ext ? 0x40 : 0));
+        // +27 (PlacementDataConvert): bit0 skip, bit3 area (local) fiducial, bit6 "Placement" attribute.
+        // R34 (user bisect 2026-12-07): with bit6 set on every placement the HLC editor's optimizer deletes all
+        // placements (V1/V3/V4/V5 -> 0 placements); the editor's own saves and optimizer output have it clear.
+        // Never written for H8H, also not for a re-imported program that had it (it would carry the fault along);
+        // option juki.h8h.place_flag = 1 forces it. H7H keeps it.
+        const bool bit6 = L.place_ext && (!L.h8h || opt(job, "juki.h8h.place_flag") == "1");
+        uint16_t flags = (uint16_t)((p.skip ? 1 : 0) + (place_pair[i] >= 0 ? 8 : 0) + (bit6 ? 0x40 : 0));
         put_u16(out, r + 27, flags);
         const size_t s = r + (L.place_ext ? 31 : 29);   // +29 is u16 0 in H7H/H8H
         auto it = comp_idx.find(p.part);
@@ -1599,8 +1607,9 @@ std::vector<HlcCheck> validate_hlc(const std::vector<uint8_t>& d) {
         // H8H as the JUKI editor writes it (HLC_FORMAT.md §11). PCB Plotter v11 files
         // lacked these and crashed the IS editor / were rejected by the XP HLC software.
         std::string miss;
-        if (!bl[11].addr || bl[11].rs != kH8hB11Size || bl[11].cnt != kH8hRecs) miss += " block 11 (3 x 2427 B)";
-        if (!bl[26].addr || bl[26].rs != kH8hB26Size || bl[26].cnt != kH8hRecs) miss += " block 26 (3 x 2064 B)";
+        // R34: one record per station of the line (JUKI writes 2 on a 2-machine line, 3 on a 3-machine line)
+        if (!bl[11].addr || bl[11].rs != kH8hB11Size || bl[11].cnt < 1 || bl[11].cnt > 7) miss += " block 11 (2427 B per station)";
+        if (!bl[26].addr || bl[26].rs != kH8hB26Size || bl[26].cnt < 1 || bl[26].cnt > 7) miss += " block 26 (2064 B per station)";
         if (!bl[15].addr || !bl[17].addr) miss += " blocks 15/17";
         if (bl[0].addr && d[bl[0].addr] == 0) miss += " optimizer defaults";
         if (!miss.empty()) E("H8H program is missing what the JUKI editor always writes:" + miss);
