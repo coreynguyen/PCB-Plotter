@@ -1313,7 +1313,16 @@ public:
     PinOrderSession pord_;          // transactional: nothing written until commit
     void pin_order_commit();
     void pin_order_cancel();
-    void gated(const std::string& label, std::function<PkgEditResult(Project&, const PkgEditOpts&)> fn);
+    void gated(const std::string& label, std::function<PkgEditResult(Project&, const PkgEditOpts&)> fn, bool ask = true);
+    // R33 (wave 3): split / normalise
+    bool split_open_ = false;
+    std::string split_pkg_;
+    std::vector<char> split_sel_;
+    std::vector<std::string> split_refs_;
+    void open_split();
+    void draw_split();
+    void act_normalize();
+    void act_split_by_part(bool all_candidates);
     void rotate_by(double deg, bool compensate);
     double rot_dlg_ = -30;
     int rot_mode_ = 0;              // 0 compensate placements, 1 keep placements (board changes)
@@ -2303,7 +2312,7 @@ void PackagesView::rotate_pads() {
 // R13: confirmed shared packages (asked once per package per session); shared by gated() and multi_edit()
 static std::set<std::string>& shared_confirmed() { static std::set<std::string> s; return s; }
 
-void PackagesView::gated(const std::string& label, std::function<PkgEditResult(Project&, const PkgEditOpts&)> fn) {
+void PackagesView::gated(const std::string& label, std::function<PkgEditResult(Project&, const PkgEditOpts&)> fn, bool ask) {
     if (!pkg()) return;
     DocPtr d = doc;
     const std::string name = cur_;
@@ -2316,7 +2325,7 @@ void PackagesView::gated(const std::string& label, std::function<PkgEditResult(P
         canvas_.invalidate();
         say(r.message);
     };
-    const std::string w = shared_warning(d->prj, name);
+    const std::string w = ask ? shared_warning(d->prj, name) : std::string();
     if (w.empty()) { run(); return; }
     // R13 (§7): ask once per package per session (and never again after "Don't show this message
     // again", which persists in the [UI] settings section as Confirm.pkg.shared_edit)
@@ -2375,7 +2384,7 @@ void PackagesView::rotate_by(double deg, bool comp) {
               PkgEditOpts o = o0; o.compensate = comp;
               PkgEditResult r = pkg_rotate(prj, name, deg, o);
               if (r.applied && !name.empty()) { double& a = rot_acc_[name]; a = std::fmod(a + deg + 720.0, 360.0); }
-              return r; });
+              return r; }, false);   // R33 (wave 3 §9): no confirmation; undo restores
     canvas_.zoom_all();
 }
 
@@ -2540,6 +2549,69 @@ void PackagesView::draw_merge_similar() {
     }
     ImGui::SameLine();
     if (button("Close", ui::Icon::None, false, ImVec2(S(100), 0))) msim_open_ = false;
+    ImGui::End();
+}
+
+// R33 (wave 3 §8): turn vertical shapes horizontal, placements compensated (board unchanged); one undo step
+void PackagesView::act_normalize() {
+    const auto names = lib_targets();
+    doc->checkpoint("Normalize orientation");
+    int n = 0;
+    for (auto& nm : names) if (normalize_shape_orientation(doc->prj, nm)) { ++n; thumbs_.erase(nm); }
+    if (n) { doc->changed(ui::CH_GEOMETRY); canvas_.invalidate(); canvas_.zoom_all(); }
+    say(n ? std::to_string(n) + " shape(s) turned horizontal (placements compensated)" : std::string("Already horizontal"), n ? ToastKind::Success : ToastKind::Info);
+}
+
+// R33 (wave 3 §10): one copy per part number (all candidates: shared polarized shapes in the project)
+void PackagesView::act_split_by_part(bool all_candidates) {
+    const auto names = all_candidates ? split_candidates(doc->prj) : lib_targets();
+    doc->checkpoint("Split shapes by part number");
+    int n = 0;
+    for (auto& nm : names) n += split_shape_by_part(doc->prj, nm);
+    if (n) { doc->changed(ui::CH_GEOMETRY); canvas_.invalidate(); }
+    say(n ? std::to_string(n) + " shape(s) split off by part number" : std::string("Nothing to split (one part number per shape, or no BOM yet)"),
+        n ? ToastKind::Success : ToastKind::Info);
+}
+
+void PackagesView::open_split() {
+    split_pkg_ = cur_;
+    split_refs_.clear();
+    for (auto& c : doc->prj.comps) if (c.package == split_pkg_) split_refs_.push_back(c.ref);
+    std::sort(split_refs_.begin(), split_refs_.end(), ref_less);
+    split_sel_.assign(split_refs_.size(), 0);
+    split_open_ = !split_refs_.empty();
+}
+
+void PackagesView::draw_split() {
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize(ImVec2(S(380), S(420)), ImGuiCond_Appearing);
+    ImGui::SetNextWindowPos(vp->GetWorkCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::Begin("Split Shape###pkgsplit", &split_open_, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking)) { ImGui::End(); return; }
+    ImGui::TextDisabled("%s: tick the references that get their own copy", split_pkg_.c_str());
+    ImGui::BeginChild("##spl", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() - S(6)), ImGuiChildFlags_Border);
+    for (size_t i = 0; i < split_refs_.size(); ++i) {
+        std::string lab = split_refs_[i];
+        for (auto& c : doc->prj.comps) if (c.ref == split_refs_[i] && !c.number.empty()) { lab += "   " + c.number; break; }
+        bool b = split_sel_[i] != 0;
+        if (ImGui::Checkbox((lab + "##s" + std::to_string(i)).c_str(), &b)) split_sel_[i] = b;
+    }
+    ImGui::EndChild();
+    int k = 0;
+    for (char c : split_sel_) k += c != 0;
+    const bool ok = k > 0 && k < (int)split_refs_.size();
+    if (button("Split", ui::Icon::Check, true, ImVec2(S(110), 0), ok)) {
+        std::vector<std::string> refs;
+        for (size_t i = 0; i < split_refs_.size(); ++i) if (split_sel_[i]) refs.push_back(split_refs_[i]);
+        doc->checkpoint("Split shape " + split_pkg_);
+        const std::string nn = split_shape(doc->prj, split_pkg_, refs);
+        doc->changed(ui::CH_GEOMETRY);
+        canvas_.invalidate();
+        say(nn.empty() ? std::string("Nothing split") : std::to_string(refs.size()) + " placement(s) now use " + nn);
+        if (!nn.empty()) select_package(nn);
+        split_open_ = false;
+    }
+    ImGui::SameLine();
+    if (button("Cancel", ui::Icon::None, false, ImVec2(S(100), 0))) split_open_ = false;
     ImGui::End();
 }
 
@@ -3549,6 +3621,8 @@ void PackagesView::draw_library(float w, float h) {
                 ImGui::MenuItem("Reverse order", nullptr, &sort_desc_);
                 ImGui::Separator();
                 if (ImGui::MenuItem("Merge similar packages...")) open_merge_similar();
+                if (ImGui::MenuItem("Split shared polarized shapes by part number")) act_split_by_part(true);   // R33
+                if (ImGui::MenuItem("Normalize orientation of selected")) act_normalize();                    // R33
                 ImGui::EndPopup();
             }
         }
@@ -3706,6 +3780,9 @@ void PackagesView::draw_lib_context() {
     if (item("Duplicate", G::Duplicate)) act_duplicate();
     if (item("Merge into...", G::Merge)) act_merge();
     if (item("Merge similar packages...", G::Merge)) open_merge_similar();
+    if (item("Split shape...", G::Duplicate, n == 1 && used > 0)) open_split();                 // R33
+    if (item("Split by part number", G::Duplicate, used > 0)) act_split_by_part(false);        // R33
+    if (item("Normalize orientation", G::RotPad, used > 0)) act_normalize();                    // R33
     if (item(used == n ? "Delete unused (all in use)" : "Delete unused", G::NewPkg, used < n)) act_delete_unused();
     ImGui::Separator();
     if (item("Show users in plotter", G::Users, used > 0)) act_show_users();
@@ -5263,6 +5340,7 @@ void PackagesView::draw(ImVec2 size) {
     if (show_right_) draw_inspector(size.x - lw - cw - S(8), size.y);
     else if (collapsed_rail("##rrail", o + ImVec2(size.x - rail, 0), false)) { show_right_ = true; app::set_ui_pref("Pkg.ShowProps", 1); }
     if (msim_open_) draw_merge_similar();
+    if (split_open_) draw_split();   // R33
     if (show_left_) splitter("##lsplit", o.x + lw + S(2), &lw_, "Pkg.ListW", true);
     if (show_right_) splitter("##rsplit", o.x + lw + cw + S(6), &rw_, "Pkg.PropsW", false);
     ImGui::PopStyleVar();

@@ -164,6 +164,20 @@ std::string teach_confirm(Project& prj, int comp, const std::vector<Pad>& board_
 // centroid and rotation (0/90/180/270 board orientations come from each placement's rotation). Returns count.
 int teach_match(Project& prj, const std::string& name, const std::vector<Pad>& top_pads, const std::vector<Pad>& bottom_pads);
 
+// ---- R33 (wave 3 §8 / §10): shape normalisation and splitting ----
+// Pads taller than wide (extent h > 1.05 w): the shape is turned -90 deg so it lies horizontally, every
+// placement's rotation compensated (board unchanged). Origin and pin numbers kept. Returns true when turned.
+bool normalize_shape_orientation(Project& prj, const std::string& name);
+// Copy shape `name` for the placements `refs` (they move to the copy); returns the new name ("" none).
+std::string split_shape(Project& prj, const std::string& name, const std::vector<std::string>& refs, const std::string& new_name = "");
+// Placements of `name` grouped by part number: the largest group keeps the shape, every other part number
+// gets its own copy "<name>_<part>" (geometry identical, polarity / pin one / rotation independent).
+// Returns the number of new shapes.
+int split_shape_by_part(Project& prj, const std::string& name);
+// Shapes shared by different part numbers where polarity can matter (references D, LED, Q, U, IC, CP, ZD,
+// VR, or a polarised / marked shape). Plain resistors / capacitors keep sharing.
+std::vector<std::string> split_candidates(const Project& prj);
+
 // ---- wizard (Project::pkg_wizard) ----
 // Queue = unresolved packages not skipped, then skipped ones (revisit). Packages resolved meanwhile drop out.
 std::vector<std::string> wizard_queue(const Project& prj);

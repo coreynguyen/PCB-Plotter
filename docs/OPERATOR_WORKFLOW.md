@@ -85,9 +85,18 @@ top-view coordinates with the footprint mirrored.
   never count. **Prev / Recenter / Next**, **Undo / Clear / Skip**, SMT / Through-hole / Other,
   **Finish & Exit**; it closes by itself when every placement is resolved. A taught shape equal to an
   already confirmed one is reused (origin-normalised). New shapes are named SMD_/TH_/OTHER_<pads>P_<W>x<H>.
+* Teach Shapes accepts any pads, however far from the centroid (overhanging connectors): pad positions are
+  stored relative to the placement origin. Matching looks at the paste, outer copper and mask pads of the
+  side, so shapes taught on any of them (through-hole, mounting holes) match. Mouse Back / Forward =
+  previous / next placement; Recenter frames the centroid, the selected pads and the shape.
+* Shapes tab (right-click a shape): **Split shape...** (ticked references get their own copy),
+  **Split by part number**, **Normalize orientation** (vertical shapes turned horizontal, placements
+  compensated, pin numbers kept; polarity is not guessed). Rotating a shared shape no longer asks.
+  After a BOM import, shapes shared by different polarized part numbers (D, LED, Q, U, IC...) are offered
+  for splitting.
 * Align Plot on non-pad layers (silkscreen, outline ...): the box takes whole objects fully inside it, they
-  glow with their real outline and the reference point is the centre of their combined extent. Apply's
-  effect is shown as one vector per placement.
+  glow with their real outline and the reference point is the centre of their combined extent. Each
+  reference shows one vector from its centroid to its Gerber point.
   layer (else outer copper) goes to the nearest placement; groups centred on their centroid become
   packages (equal patterns share one, named `GBR_<pads>P_<W>x<H>`). Placements it cannot do alone
   (pads not centred, through-hole on the paste layer) get their own `GBR_<ref>` entry and are listed:

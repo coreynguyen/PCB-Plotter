@@ -17,6 +17,7 @@
 #include "../core/fileio.h"
 #include "../core/panelize.h"
 #include "../core/side_bom.h"
+#include "../core/package_resolve.h"   // R33
 #include "../core/plot_align.h"
 #include "../core/arrays.h"   // R22
 #include "../core/transform.h"
@@ -2783,6 +2784,19 @@ bool BomFlow::do_import() {
                bad ? gui::ToastKind::Warning : gui::ToastKind::Success, 8.f, "Report", [rtxt, rv]() {
                    gui::defer([rtxt, rv]() { show_text(frame_hwnd(), L"BOM Import Report", W(rv) + L"\n\n" + rtxt); });   // never a modal inside a frame
                });
+    // R33 (wave 3 §10): shapes shared by different part numbers where polarity can matter -> offer the split
+    if (const auto cand = split_candidates(d.prj); !cand.empty()) {
+        DocPtr dp = docptr_of(d);
+        gui::toast(std::to_string(cand.size()) + " shared shape(s) carry different polarized part numbers (diodes, LEDs, ICs...)",
+                   gui::ToastKind::Info, 10.f, "Split by part", [dp]() {
+                       if (!dp) return;
+                       dp->checkpoint("Split shapes by part number");
+                       int n = 0;
+                       for (auto& nm : split_candidates(dp->prj)) n += split_shape_by_part(dp->prj, nm);
+                       dp->changed(ui::CH_GEOMETRY);
+                       gui::toast(std::to_string(n) + " shape(s) split off; set polarity / pin one per shape in the Shapes tab", gui::ToastKind::Success);
+                   });
+    }
     return true;
 }
 } // namespace
