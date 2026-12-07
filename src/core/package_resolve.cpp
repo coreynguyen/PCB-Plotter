@@ -947,4 +947,78 @@ int teach_match(Project& prj, const std::string& name, const std::vector<Pad>& t
     return n;
 }
 
+// ---------------------------------------------------------------------------
+// R33: normalise / split shapes
+// ---------------------------------------------------------------------------
+bool normalize_shape_orientation(Project& prj, const std::string& name) {
+    auto it = prj.packages.find(name);
+    if (it == prj.packages.end() || it->second.pads.size() < 2) return false;
+    const ShapeMetrics m = shape_metrics(prj, name);
+    if (!(m.h > m.w * 1.05)) return false;
+    PkgEditOpts o;
+    o.confirmed = true;
+    o.compensate = true;
+    return pkg_rotate(prj, name, -90, o).applied;
+}
+
+std::string split_shape(Project& prj, const std::string& name, const std::vector<std::string>& refs, const std::string& new_name) {
+    auto it = prj.packages.find(name);
+    if (it == prj.packages.end() || refs.empty()) return {};
+    std::string nn = new_name;
+    if (nn.empty() || prj.packages.count(nn)) {
+        const std::string base = new_name.empty() ? name : new_name;
+        for (int k = 2;; ++k) { nn = base + "_" + std::to_string(k); if (!prj.packages.count(nn)) break; }
+    }
+    Package cp = it->second;
+    cp.name = nn;
+    int moved = 0;
+    for (auto& c : prj.comps)
+        if (c.package == name && contains(refs, c.ref)) { c.package = nn; ++moved; }
+    if (!moved) return {};
+    prj.packages[nn] = cp;
+    if (contains(prj.pkg_wizard.done, name) && !contains(prj.pkg_wizard.done, nn)) prj.pkg_wizard.done.push_back(nn);
+    prj.dirty = true;
+    return nn;
+}
+
+int split_shape_by_part(Project& prj, const std::string& name) {
+    std::map<std::string, std::vector<std::string>> by;
+    for (auto& c : prj.comps) if (c.package == name && c.feature == Feature::Component) by[c.number].push_back(c.ref);
+    by.erase("");
+    if (by.size() < 2) return 0;
+    std::string keep;
+    size_t kn = 0;
+    for (auto& [pn, refs] : by) if (refs.size() > kn) { kn = refs.size(); keep = pn; }
+    int n = 0;
+    for (auto& [pn, refs] : by) {
+        if (pn == keep) continue;
+        std::string sfx;
+        for (char ch : pn) sfx += (std::isalnum((unsigned char)ch) || ch == '-' || ch == '.') ? ch : '_';
+        if (!split_shape(prj, name, refs, name + "_" + sfx).empty()) ++n;
+    }
+    return n;
+}
+
+std::vector<std::string> split_candidates(const Project& prj) {
+    auto polar_ref = [](const std::string& r) {
+        std::string pfx;
+        for (char ch : r) { if (std::isalpha((unsigned char)ch)) pfx += (char)std::toupper((unsigned char)ch); else break; }
+        static const char* k[] = {"D", "LED", "Q", "U", "IC", "CP", "ZD", "VR", "CR", "DS", "TR"};
+        for (auto* x : k) if (pfx == x) return true;
+        return false;
+    };
+    std::vector<std::string> out;
+    for (auto& [n, pk] : prj.packages) {
+        std::set<std::string> parts;
+        bool polar = pk.polarized || pk.marker_kind != 0;
+        for (auto& c : prj.comps) {
+            if (c.package != n || c.feature != Feature::Component) continue;
+            if (!c.number.empty()) parts.insert(c.number);
+            if (polar_ref(c.ref)) polar = true;
+        }
+        if (parts.size() >= 2 && polar) out.push_back(n);
+    }
+    return out;
+}
+
 } // namespace pcbp

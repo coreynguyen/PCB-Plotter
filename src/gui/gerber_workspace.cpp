@@ -925,7 +925,8 @@ private:
                       std::vector<int> history;                  // placements shown (Prev)
                       std::set<int> skipped;                     // skipped this session
                       std::map<int, std::vector<Pad>> sugg;      // preliminary scan: comp -> candidate pads
-                      std::vector<Pad> side_pads[2];             // paste (else copper) pads per side
+                      std::vector<Pad> side_pads[2];             // paste (else copper) pads per side: suggestions
+                      std::vector<Pad> match_pads[2];            // R33: paste + outer copper + mask pads per side: matching
                       int mount = 0;                             // 0 SMT, 1 through-hole, 2 other
                     } wz_;
     bool wz_resume_ = false;              // re-enter the wizard after Align Plot to Gerber was applied
@@ -1491,6 +1492,11 @@ void GerberWorkspace::handle_input(bool hovered, bool active) {
             }
             if (tool_ == Tool::FrameSel && fsel_.mode == 1) { Hit h; hover_hit_ = hit_feature(w, h, true) && outline_elem(glayer(h.layer)->objs[h.obj]) ? h : Hit{}; }   // R17b
         }
+    }
+    // R33 (wave 3 §5): mouse Back / Forward = previous / next placement in Teach Shapes
+    if (hovered && tool_ == Tool::PkgWizard && !wz_.need_align) {
+        if (ImGui::IsMouseClicked(3) && !wz_.history.empty()) { const int b = wz_.history.back(); wz_.history.pop_back(); wz_show(b, false); }
+        else if (ImGui::IsMouseClicked(4)) wz_continue("");
     }
     // wheel: x1.39 per notch about the cursor (ViewMate); Shift = horizontal pan
     if (hovered && io.MouseWheel != 0) {
@@ -5624,11 +5630,20 @@ void GerberWorkspace::enter_pkg_wizard(const std::string& start) {
     refresh();
 }
 
-void GerberWorkspace::wz_goto() {   // recenter on the current placement
+void GerberWorkspace::wz_goto() {   // recenter on the current placement: centroid, selected pads and its shape
     if (wz_.comp < 0 || wz_.comp >= (int)doc->prj.comps.size()) return;
-    const Component& c = doc->prj.comps[wz_.comp];
-    BBox b; b.add(c.pos - Vec2{4, 4}); b.add(c.pos + Vec2{4, 4});
-    zoom_to(b, 0.05);
+    const Project& p = doc->prj;
+    const Component& c = p.comps[wz_.comp];
+    const Vec2 o = p.instance_xform(c, 0).apply({0, 0});
+    BBox b;
+    b.add(o - Vec2{3, 3}); b.add(o + Vec2{3, 3});
+    for (auto& d : wz_.pads) { b.add(d.pos - Vec2{d.w, d.h}); b.add(d.pos + Vec2{d.w, d.h}); }
+    if (const Package* pk = p.package_of(c)) {
+        const Xform t = p.instance_xform(c, 0);
+        for (auto& d : pk->pads) b.add(t.apply(d.pos));
+    }
+    zoom_to(b, 0.08);
+    request_redraw(2);
 }
 
 std::vector<int> GerberWorkspace::wz_order() const {
@@ -5642,12 +5657,20 @@ std::vector<int> GerberWorkspace::wz_order() const {
 void GerberWorkspace::wz_prescan() {
     for (int side = 0; side < 2; ++side) {
         wz_.side_pads[side].clear();
+        wz_.match_pads[side].clear();
         const int li = side_pad_layer(side);
-        if (li < 0) continue;
-        BBox b = layer_world_box(li);
-        if (b.empty()) continue;
-        b.inflate(1.0);
-        wz_.side_pads[side] = pads_in(li, io::box_quad(b));
+        for (int i = 0; i < nlayers(); ++i) {   // R33: a shape taught on any pad layer (paste, copper, mask) matches
+            if (!glayer(i)) continue;
+            const GerberLayerRef& r = doc->prj.layers[i];
+            const bool padl = r.role == LayerRole::Paste || r.role == LayerRole::Mask || (r.role == LayerRole::Copper && layer_guess(r).side != 2);
+            if (!padl || (r.side == Side::Bottom) != (side == 1)) continue;
+            BBox b = layer_world_box(i);
+            if (b.empty()) continue;
+            b.inflate(1.0);
+            const auto v = pads_in(i, io::box_quad(b));
+            if (i == li) wz_.side_pads[side] = v;
+            wz_.match_pads[side].insert(wz_.match_pads[side].end(), v.begin(), v.end());
+        }
     }
     wz_.sugg = suggest_pad_groups(doc->prj, wz_.side_pads[0], wz_.side_pads[1]);
 }
@@ -5660,7 +5683,7 @@ void GerberWorkspace::wz_show(int ci, bool remember) {
     wz_.pkg = p.comps[ci].package;
     wz_.pads.clear();
     const Component& c = p.comps[ci];
-    const auto& side = wz_.side_pads[c.side == Side::Bottom ? 1 : 0];
+    const auto& side = wz_.match_pads[c.side == Side::Bottom ? 1 : 0];
     // preselect: its own shape if it has one, else a confirmed shape that fits here, else the scan's suggestion
     if (const Package* pk = p.package_of(c); pk && !pk->pads.empty()) shape_fits_at(p, c, *pk, side, &wz_.pads);
     if (wz_.pads.empty())
@@ -5727,18 +5750,13 @@ void GerberWorkspace::wz_confirm() {
     if (wz_.comp < 0 || wz_.comp >= (int)p.comps.size()) return;
     if (wz_.pads.empty()) { gui::status("Select its pads first."); return; }
     const Component c = p.comps[wz_.comp];
-    BBox pb;
-    for (auto& d : wz_.pads) pb.add(d.pos);
-    const double off = dist(pb.center(), c.pos);
-    if (off > std::max(1.0, 0.5 * std::max(pb.w(), pb.h()))) {
-        gui::status("Those pads are " + digitize::fmt_mm(off, 2) + " mm from " + c.ref + ".", ToastKind::Warning);
-        return;
-    }
+    // R33 (wave 3 §4): no centroid-distance rule. Overhanging connectors and the like have every pad away from
+    // the placement origin; the pads are stored relative to the origin as they are.
     doc->checkpoint("Teach " + c.ref);
     bool reused = false;
     const std::string name = teach_confirm(p, wz_.comp, wz_.pads, wz_.mount, &reused);
     int matched = 0;
-    if (app::ui_pref("TeachAutoMatch", 1) != 0) matched = teach_match(p, name, wz_.side_pads[0], wz_.side_pads[1]);
+    if (app::ui_pref("TeachAutoMatch", 1) != 0) matched = teach_match(p, name, wz_.match_pads[0], wz_.match_pads[1]);
     doc->changed(ui::CH_GEOMETRY);
     wz_.built = name;
     const int by_name = placements_using(p, name) - 1 - matched;
@@ -5854,14 +5872,15 @@ void GerberWorkspace::draw_wz_card() {
         const Component& c = p.comps[wz_.comp];
         const PlaceState st = placement_teach_state(p, c);
         ImGui::Separator();
+        // R33 (wave 3 §3): the current reference is the most prominent thing in the card
         ImGui::PushFont(g_font_bold);
+        ImGui::SetWindowFontScale(2.0f);
         ImGui::TextUnformatted(c.ref.c_str());
+        ImGui::SetWindowFontScale(1.0f);
         ImGui::PopFont();
-        ImGui::SameLine();
         const bool cad_name = !c.package.empty() && c.package.rfind("GBR_", 0) != 0 && st != PlaceState::Suggested;
         const char* sn = st == PlaceState::Confirmed ? "confirmed" : st == PlaceState::Matched ? "matched" : st == PlaceState::Ready ? "resolved" : "to teach";
-        ImGui::TextDisabled("%s%s%s  \xC2\xB7  %d pad%s", cad_name ? c.package.c_str() : "", cad_name ? "  \xC2\xB7  " : "", sn,
-                            (int)wz_.pads.size(), wz_.pads.size() == 1 ? "" : "s");
+        ImGui::TextDisabled("%s%s%s", cad_name ? c.package.c_str() : "", cad_name ? "  \xC2\xB7  " : "", sn);
         ImGui::RadioButton("SMT", &wz_.mount, 0); ImGui::SameLine();
         ImGui::RadioButton("Through-hole", &wz_.mount, 1); ImGui::SameLine();
         ImGui::RadioButton("Other", &wz_.mount, 2);
@@ -5952,21 +5971,18 @@ void GerberWorkspace::draw_pa_overlay(ImDrawList* dl) {
     const Project& p = doc->prj;
     const ImU32 cy = IM_COL32(255, 214, 10, 255), vc = IM_COL32(0, 200, 255, 200);
     auto cross = [&](Vec2 w, float r, ImU32 c, float th) { const ImVec2 s = w2s(w); dl->AddLine(ImVec2(s.x - r, s.y), ImVec2(s.x + r, s.y), c, th); dl->AddLine(ImVec2(s.x, s.y - r), ImVec2(s.x, s.y + r), c, th); };
-    if (pa_.ok && pa_.preview) {
-        for (auto& g : pa_.ghosts) {
-            if (g.comp < 0 || g.comp >= (int)p.comps.size()) continue;
-            const Vec2 from = p.instance_xform(p.comps[g.comp], g.image).apply({0, 0});
-            const ImVec2 a = w2s(from), b = w2s(g.pos);
-            const bool vis = !(std::max(a.x, b.x) < pos_.x || std::min(a.x, b.x) > pos_.x + size_.x || std::max(a.y, b.y) < pos_.y || std::min(a.y, b.y) > pos_.y + size_.y);
-            if (!vis) continue;
-            const float len = std::hypot(b.x - a.x, b.y - a.y);
-            if (len < S(2)) continue;
-            dl->AddLine(a, b, vc, S(1.3f));
-            const ImVec2 u((b.x - a.x) / len, (b.y - a.y) / len);
-            const float h = std::min(S(7), len * 0.4f);
-            dl->AddTriangleFilled(b, ImVec2(b.x - u.x * h - u.y * h * 0.5f, b.y - u.y * h + u.x * h * 0.5f),
-                                  ImVec2(b.x - u.x * h + u.y * h * 0.5f, b.y - u.y * h - u.x * h * 0.5f), vc);
-        }
+    // R33 (wave 3 §1): one vector per reference, from its centroid to the Gerber alignment point (all placements
+    // move the same way; no per-placement vectors)
+    for (auto& r : pa_.refs) {
+        if (r.comp < 0 || r.comp >= (int)p.comps.size() || r.ger_pads.empty()) continue;
+        const ImVec2 a = w2s(r.plot), b = w2s(r.ger_centre);
+        const float len = std::hypot(b.x - a.x, b.y - a.y);
+        if (len < S(2)) continue;
+        dl->AddLine(a, b, vc, S(2.f));
+        const ImVec2 u((b.x - a.x) / len, (b.y - a.y) / len);
+        const float h = std::min(S(10), len * 0.4f);
+        dl->AddTriangleFilled(b, ImVec2(b.x - u.x * h - u.y * h * 0.5f, b.y - u.y * h + u.x * h * 0.5f),
+                              ImVec2(b.x - u.x * h + u.y * h * 0.5f, b.y - u.y * h - u.x * h * 0.5f), vc);
     }
     for (auto& r : pa_.refs) {
         const std::pair<int, int> key{r.comp, r.image};

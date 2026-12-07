@@ -196,7 +196,39 @@ static void test_teach_r32() {
     CHECK(teach_counts(p).remaining == 0);
 }
 
+static void test_shapes_r33() {
+    Project p;
+    Package v; v.name = "V2"; v.pads = {Pad{{0, -0.8}, 0.9, 0.8}, Pad{{0, 0.8}, 0.9, 0.8}};   // vertical diode land
+    p.packages["V2"] = v;
+    auto add = [&](const char* ref, const char* pn, double rot) { Component c; c.ref = ref; c.package = "V2"; c.number = pn; c.rot = rot; c.pos = {10, 10}; p.add_component(c); };
+    add("D1", "LED-RED", 0); add("D2", "LED-RED", 90); add("D3", "LED-GRN", 0);
+    // board pad positions before
+    std::vector<Vec2> before;
+    for (auto& c : p.comps) for (auto& d : p.packages["V2"].pads) before.push_back(p.comp_xform(c).apply(d.pos));
+    CHECK(normalize_shape_orientation(p, "V2"));
+    const ShapeMetrics m = shape_metrics(p, "V2");
+    CHECK(m.w > m.h);
+    size_t k = 0;
+    bool same = true;
+    for (auto& c : p.comps) for (auto& d : p.packages["V2"].pads) {
+        bool hit = false;
+        for (auto& b : before) if (dist(b, p.comp_xform(c).apply(d.pos)) < 1e-6) hit = true;
+        same = same && hit; ++k;
+    }
+    CHECK(same);                                  // board unchanged
+    CHECK(!normalize_shape_orientation(p, "V2"));   // already horizontal
+    // split by part number: diodes with two part numbers
+    CHECK(split_candidates(p).size() == 1);
+    CHECK(split_shape_by_part(p, "V2") == 1);
+    CHECK(p.comps[2].package == "V2_LED-GRN" && p.comps[0].package == "V2" && p.packages.count("V2_LED-GRN"));
+    CHECK(split_candidates(p).empty());
+    // manual split
+    const std::string nn = split_shape(p, "V2", {"D2"});
+    CHECK(nn == "V2_2" && p.comps[1].package == "V2_2");
+}
+
 int main() {
+    test_shapes_r33();
     test_teach_r32();
     test_teach_r31();
     test_normalize();
