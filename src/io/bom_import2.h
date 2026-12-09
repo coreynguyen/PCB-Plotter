@@ -130,6 +130,7 @@ struct BomLine {
     bool qty_mismatch = false;
     bool dnp = false;
     bool pn_synth = false;
+    bool supplied = false;              // R35: part number was "SUPPLIED"; the MPN became the part number, bin SUPPLIED
 };
 
 struct BomCompRow { std::string ref, pn, package, description; int line = 0; bool dnp = false; bool conflict = false; };

@@ -309,6 +309,19 @@ void bom_rebuild(BomPreview& p, const BomOptions2& opt) {
         b.vendor = get(r, Role::Vendor);
         b.vendor_pn = get(r, Role::VendorPN);
         b.process = get(r, Role::Process);
+        // R35: customer-supplied parts are often entered with "SUPPLIED" as the part number (bin "X" = unknown)
+        // and the real number only in the MPN column. Every such line would merge into one part "SUPPLIED", so
+        // the MPN becomes the part number and the bin says SUPPLIED. No MPN: a per-line placeholder, flagged.
+        if (to_upper(b.pn) == "SUPPLIED") {
+            b.supplied = true;
+            if (!b.mpn.empty()) {
+                p.issues.push_back({b.line, "Part number SUPPLIED: using the MPN " + b.mpn + " as the part number, bin SUPPLIED.", IssueSev::Info});
+                b.pn = b.mpn;
+            } else {
+                b.pn = "SUPPLIED-" + (b.item.empty() ? "L" + std::to_string(b.line) : b.item);
+                p.issues.push_back({b.line, "Part number SUPPLIED with no MPN: listed as " + b.pn + ". Enter the real part number.", IssueSev::Warning});
+            }
+        }
         std::string refs = cr >= 0 && cr < (int)r.cells.size() ? r.cells[cr] : std::string();
         std::set<std::string> ref_dnp;   // R27: references marked DNP inside the reference cell
         bool ref_dnp_all = false;
@@ -610,6 +623,7 @@ bool bom_apply(const BomPreview& p, Project& prj, const BomOptions2& opt, BomRep
         setf(pn.part_rev, Role::PartRev);
         setf(pn.stock_code, Role::StockCode);
         setf(pn.bin, Role::Bin);
+        if (b.supplied) pn.bin = "SUPPLIED";
         setf(pn.line_item, Role::LineItem);
         setf(pn.pop_type, Role::PopType);
         setf(pn.part_marking, Role::PartMarking);

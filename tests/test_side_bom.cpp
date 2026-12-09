@@ -4,7 +4,9 @@
 #include "../src/core/side_bom.h"
 #include "../src/core/sheet.h"
 #include "../src/core/sides.h"
+#include "../src/io/pdf_write.h"
 #include "../src/io/xlsx.h"
+#include <string>
 #include <cstdio>
 
 using namespace pcbp;
@@ -88,8 +90,75 @@ int main() {
             if (back.display_text(1, r, 1) == "CAP-100N") found = back.display_text(1, r, 2) == "SMT" && back.display_text(1, r, 8).find("C1") == 0;
         CHECK(found);
         const std::string csv = side_bom_csv(b);
-        CHECK(csv.find("Side 2 (Top),CAP-100N") != std::string::npos);
-        CHECK(csv.find("DNP,DNP") != std::string::npos);
+        CHECK(csv.find("Side 2 (Top),,CAP-100N") != std::string::npos);
+        CHECK(csv.find("DNP,,DNP") != std::string::npos);
+    }
+    {   // R35: BOM sequence order, "Not placed", PDF
+        Project p = make();
+        for (auto& c : p.comps) c.assigned_point = -1;
+        p.parts["CAP-100N"].line_item = "30";
+        p.parts["IC-1"].line_item = "10";
+        p.parts["HDR-1X2"].line_item = "20";
+        p.parts["RES-10K"].line_item = "100";   // natural order: 100 after 30
+        PartNumber pcb; pcb.number = "PCB-REV-C"; pcb.description = "Bare board"; pcb.line_item = "5"; pcb.bin = "X"; p.parts[pcb.number] = pcb;
+        PartNumber gone; gone.number = "RES-22K"; gone.description = "R82 R83 not on board"; gone.line_item = "40"; p.parts[gone.number] = gone;
+        PartNumber dnp; dnp.number = "DNP"; p.parts[dnp.number] = dnp;   // the BOM's DNP line is not a part to return
+        SideBom b = build_side_bom(p);
+        CHECK(b.has_seq);
+        CHECK(b.sides[0].lines.size() == 3 && b.sides[0].lines[0].part == "IC-1" && b.sides[0].lines[1].part == "HDR-1X2" && b.sides[0].lines[2].part == "CAP-100N");
+        CHECK(b.sides[0].lines[0].seq == "10");
+        CHECK(b.sides[1].lines[0].part == "CAP-100N" && b.sides[1].lines[1].part == "RES-10K" && b.sides[1].lines.back().part == "???");
+        CHECK(b.unused.size() == 2 && b.unused[0].part == "PCB-REV-C" && b.unused[0].bin == "X" && b.unused[1].part == "RES-22K");
+
+        const std::vector<uint8_t> x = side_bom_xlsx(b, "2026-12-09 08:00");
+        sheet::Book back;
+        std::string err;
+        CHECK(io::xlsx_read(x, back, err));
+        CHECK(back.sheet_count() == 5 && back.sheets[4].name == "Not placed");
+        int hr = -1;
+        for (int r = 0; r < back.sheets[0].nrows() && hr < 0; ++r) if (back.display_text(0, r, 0) == "Seq") hr = r;
+        CHECK(hr > 0 && back.display_text(0, hr + 1, 0) == "10" && back.display_text(0, hr + 1, 1) == "IC-1");
+        CHECK(back.display_text(4, hr + 1, 1) == "PCB-REV-C");
+        const std::string csv = side_bom_csv(b);
+        CHECK(csv.find("Side 1 (Top),10,IC-1") != std::string::npos && csv.find("Not placed,40,RES-22K") != std::string::npos);
+
+        const std::vector<uint8_t> pdf = side_bom_pdf(b, "2026-12-09 08:00");
+        const std::string t(pdf.begin(), pdf.end());
+        CHECK(t.rfind("%PDF-1.4", 0) == 0 && t.find("%%EOF") != std::string::npos);
+        CHECK(t.find("(Kit list - Side 1 \\(Top\\))") != std::string::npos);   // parentheses escaped
+        CHECK(t.find("(In the BOM, not placed)") != std::string::npos && t.find("(Page 1 of ") != std::string::npos);
+        // xref offsets point at their objects
+        const size_t sx = t.rfind("startxref\n");
+        const size_t xr = std::stoul(t.substr(sx + 10));
+        CHECK(t.compare(xr, 4, "xref") == 0);
+        const size_t o1 = std::stoul(t.substr(xr + t.substr(xr).find("0000000000 65535 f \n") + 20, 10));
+        CHECK(t.compare(o1, 7, "1 0 obj") == 0);
+
+        // many lines: pages break and every page gets the footer
+        Project big = make();
+        for (int i = 0; i < 120; ++i) {
+            PartNumber n; n.number = "PN-" + std::to_string(i); n.line_item = std::to_string(1000 + i); n.description = "Part with a long description to wrap " + std::to_string(i);
+            big.parts[n.number] = n;
+            Component c; c.ref = "R" + std::to_string(100 + i); c.pos = {double(i), 1}; c.package = "0603"; c.number = n.number; c.side = Side::Top;
+            big.add_component(c);
+        }
+        for (auto& c : big.comps) c.assigned_point = -1;
+        const std::string t2 = [&] { auto v = side_bom_pdf(build_side_bom(big), ""); return std::string(v.begin(), v.end()); }();
+        int pages = 0;
+        for (size_t at = 0; (at = t2.find("/Type /Page ", at)) != std::string::npos; ++at) ++pages;
+        CHECK(pages >= 4);
+        CHECK(t2.find("(Page " + std::to_string(pages) + " of " + std::to_string(pages) + ")") != std::string::npos);
+        CHECK(t2.find("(continued\\))") != std::string::npos);
+    }
+    {   // PDF writer: wrapping and WinAnsi
+        using io::PdfWriter;
+        const auto w = PdfWriter::wrap("C1, C2, C3, C4, C5, C6, C7, C8, C9, C10", 40, 8, false);
+        CHECK(w.size() > 1);
+        for (auto& l : w) CHECK(PdfWriter::text_width(l, 8, false) <= 40.01);
+        const auto h = PdfWriter::wrap("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 30, 8, false);   // no break point: hard break
+        CHECK(h.size() > 2);
+        CHECK(PdfWriter::to_winansi("10 \xCE\xA9 \xC2\xB5" "F") == "10 Ohm \xB5" "F");
+        CHECK(PdfWriter::text_width("W", 1000, false) == 944 && PdfWriter::text_width("i", 1000, true) == 278);
     }
     std::printf("test_side_bom: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
