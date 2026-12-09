@@ -5,8 +5,10 @@
 #include "machine_job.h"
 #include "sheet.h"
 #include "sides.h"
+#include "../io/pdf_write.h"
 #include "../io/xlsx.h"
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <set>
 
@@ -26,6 +28,21 @@ std::string trimmed(const std::string& s) {
 }
 
 bool nat_less(const std::string& a, const std::string& b) { return sheet::natural_cmp(a, b) < 0; }
+
+// R35: kits are bagged in BOM sequence: lines with a sequence first, in sequence order, then by part number
+bool seq_less(const SideBomLine& a, const SideBomLine& b) {
+    if (a.seq.empty() != b.seq.empty()) return !a.seq.empty();
+    if (!a.seq.empty()) {
+        const int c = sheet::natural_cmp(a.seq, b.seq);
+        if (c) return c < 0;
+    }
+    return nat_less(a.part, b.part) || (a.part == b.part && nat_less(a.package, b.package));
+}
+
+std::string upper(std::string s) {
+    for (auto& ch : s) if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+    return s;
+}
 
 
 } // namespace
@@ -94,7 +111,10 @@ SideBom build_side_bom(const Project& p) {
         if (bom_dnp || c.bom_state == BomState::Dnp) {
             const std::string key = number.empty() ? "DNP\x01" + pkg : number;
             SideBomLine& l = dnp[key];
-            if (l.refs.empty()) { l.part = number.empty() ? "DNP" : number; l.package = pkg; l.description = pn ? pn->description : "Do not populate"; }
+            if (l.refs.empty()) {
+                l.part = number.empty() ? "DNP" : number; l.package = pkg; l.description = pn ? pn->description : "Do not populate";
+                if (pn) { l.seq = trimmed(pn->line_item); l.bin = trimmed(pn->bin); }
+            }
             l.refs.push_back(c.ref);
             continue;
         }
@@ -106,7 +126,7 @@ SideBom build_side_bom(const Project& p) {
             l.unknown = unknown;
             l.through_hole = th;
             l.package = pkg;
-            if (pn) { l.description = pn->description; l.manufacturer = pn->manufacturer; l.manf_pn = pn->manf_pn; }
+            if (pn) { l.description = pn->description; l.manufacturer = pn->manufacturer; l.manf_pn = pn->manf_pn; l.seq = trimmed(pn->line_item); l.bin = trimmed(pn->bin); }
             if (unknown) l.description = "No part number (" + pkg + ")";
         }
         l.refs.push_back(c.ref.empty() ? "(no ref)" : c.ref);
@@ -119,10 +139,10 @@ SideBom build_side_bom(const Project& p) {
             l.other_side_qty = o == per[1 - s].end() ? 0 : (int)o->second.refs.size();
             out.sides[s].lines.push_back(l);
         }
-        // real part numbers first (natural order), "???" lines last
+        // real part numbers first (BOM sequence, then natural order), "???" lines last
         std::stable_sort(out.sides[s].lines.begin(), out.sides[s].lines.end(), [](const SideBomLine& a, const SideBomLine& b) {
             if (a.unknown != b.unknown) return !a.unknown;
-            return nat_less(a.part, b.part) || (a.part == b.part && nat_less(a.package, b.package));
+            return seq_less(a, b);
         });
     }
     for (auto& [k, l] : per[0]) {
@@ -132,16 +152,162 @@ SideBom build_side_bom(const Project& p) {
         b.other_side_qty = (int)o->second.refs.size();   // here: qty on Side 2; refs = Side 1 refs
         out.both.push_back(b);
     }
-    std::sort(out.both.begin(), out.both.end(), [](const SideBomLine& a, const SideBomLine& b) { return nat_less(a.part, b.part); });
+    std::sort(out.both.begin(), out.both.end(), seq_less);
     for (auto& [k, l] : dnp) { std::sort(l.refs.begin(), l.refs.end(), nat_less); out.dnp.push_back(l); }
     std::sort(out.dnp.begin(), out.dnp.end(), [](const SideBomLine& a, const SideBomLine& b) { return nat_less(a.refs.front(), b.refs.front()); });
+
+    // ---- R35: BOM part numbers no placement uses (PCB, hardware, references not on the board)
+    std::set<std::string> used;
+    for (auto& c : p.comps)
+        if (c.feature == Feature::Component) used.insert(trimmed(c.number));
+    for (auto& [k, pn] : p.parts) {
+        const std::string number = trimmed(pn.number.empty() ? k : pn.number);
+        if (number.empty() || used.count(number) || used.count(trimmed(k)) || upper(number) == "DNP") continue;
+        SideBomLine l;
+        l.part = number;
+        l.description = pn.description;
+        l.manufacturer = pn.manufacturer;
+        l.manf_pn = pn.manf_pn;
+        l.seq = trimmed(pn.line_item);
+        l.bin = trimmed(pn.bin);
+        l.package = pn.package;
+        out.unused.push_back(l);
+    }
+    std::sort(out.unused.begin(), out.unused.end(), seq_less);
+
+    auto any_seq = [](const std::vector<SideBomLine>& v) {
+        for (auto& l : v) if (!l.seq.empty()) return true;
+        return false;
+    };
+    out.has_seq = any_seq(out.sides[0].lines) || any_seq(out.sides[1].lines) || any_seq(out.dnp) || any_seq(out.unused);
     return out;
 }
+
+// ------------------------------------------------------------- sections --
+// One section per workbook sheet / PDF chapter, with its columns; xlsx and PDF lay out the same thing.
+namespace {
+
+enum class Cell { Text, Wrap, Num, Center, OtherQty, Tick };
+
+struct Col {
+    std::string head;
+    double xlsx_width;   // characters
+    double pdf_width;    // points
+    Cell kind;
+    std::string (*get)(const SideBomLine&);
+};
+
+struct Section {
+    std::string sheet, heading;
+    std::vector<std::string> info;
+    const std::vector<SideBomLine>* lines = nullptr;
+    std::vector<Col> cols;
+    std::string summary;   // under the table
+};
+
+std::string qty_text(const SideBomLine& l) { return std::to_string(l.refs.size()); }
+std::string other_text(const SideBomLine& l) { return l.other_side_qty > 0 ? std::to_string(l.other_side_qty) : std::string(); }
+std::string refs_text(const SideBomLine& l) { return sheet::compress_refs(l.refs, ", "); }
+std::string blank(const SideBomLine&) { return std::string(); }
+
+std::vector<Section> sections(const SideBom& sb, const std::string& generated_at) {
+    const std::string job = sb.job.empty() ? std::string("Job") : sb.job;
+    const std::string basis = "Sides from: " + sb.basis + (sb.has_seq ? "   Sorted by BOM sequence" : "") +
+                              (generated_at.empty() ? "" : "   Generated: " + generated_at);
+    const Col seq = sb.has_seq ? Col{"Seq", 6, 30, Cell::Num, [](const SideBomLine& l) { return l.seq; }}
+                               : Col{"#", 5, 30, Cell::Num, nullptr};   // nullptr = row counter
+    const Col part{"Part number", 22, 112, Cell::Text, [](const SideBomLine& l) { return l.part; }};
+    const Col type{"Type", 6, 26, Cell::Center, [](const SideBomLine& l) { return std::string(l.through_hole ? "TH" : "SMT"); }};
+    const Col desc{"Description", 38, 150, Cell::Wrap, [](const SideBomLine& l) { return l.description; }};
+    const Col mfr{"Manufacturer", 18, 0, Cell::Text, [](const SideBomLine& l) { return l.manufacturer; }};   // pdf_width 0 = xlsx only
+    const Col mpn{"MPN", 22, 104, Cell::Text, [](const SideBomLine& l) { return l.manf_pn; }};
+    const Col pkg{"Package", 18, 66, Cell::Text, [](const SideBomLine& l) { return l.package; }};
+    const Col qty{"Qty", 6, 26, Cell::Num, qty_text};
+    const Col refs{"References", 46, 136, Cell::Wrap, refs_text};
+    const Col kitted{"Kitted", 8, 34, Cell::Tick, blank};
+    auto side_cols = [&](const std::string& other) {
+        return std::vector<Col>{seq, part, type, desc, mfr, mpn, pkg, qty, refs, Col{other, 11, 36, Cell::OtherQty, other_text}, kitted};
+    };
+    auto count = [](const std::vector<SideBomLine>& v) {
+        int t = 0;
+        for (auto& l : v) t += (int)l.refs.size();
+        return std::to_string(v.size()) + " line(s), " + std::to_string(t) + " placement(s)";
+    };
+    std::vector<Section> out;
+    for (auto& g : sb.sides) {
+        Section s;
+        s.sheet = g.title();
+        s.heading = "Kit list - " + g.title();
+        s.info = {job + " - parts for " + g.title() + (g.layer.empty() ? "" : "   (export layer: " + g.layer + ")"),
+                  std::to_string(g.placements) + " placement(s). Qty is per board.", basis};
+        s.lines = &g.lines;
+        s.cols = side_cols("Other side");
+        s.summary = count(g.lines);
+        out.push_back(s);
+    }
+    {
+        Section s;
+        s.sheet = "Both sides";
+        s.heading = "Parts on both sides";
+        s.info = {job + " - parts used on both sides: split the stock between the two bins",
+                  "Qty = Side 1 placements; Side 2 qty = Side 2 placements. References are Side 1.", basis};
+        s.lines = &sb.both;
+        s.cols = side_cols("Side 2 qty");
+        s.summary = count(sb.both);
+        out.push_back(s);
+    }
+    if (!sb.dnp.empty()) {
+        Section s;
+        s.sheet = "DNP";
+        s.heading = "Do not populate";
+        s.info = {job + " - do not populate (not kitted)", basis};
+        s.lines = &sb.dnp;
+        Col d = desc; d.pdf_width = 200;
+        Col r = refs; r.pdf_width = 268;
+        Col k = pkg; k.pdf_width = 80;
+        Col q = qty; q.pdf_width = 30;
+        s.cols = {seq, part, type, d, mfr, mpn, k, q, r};
+        for (auto& c : s.cols) if (c.head == "Type" || c.head == "MPN") c.pdf_width = 0;
+        s.summary = count(sb.dnp);
+        out.push_back(s);
+    }
+    if (!sb.unused.empty()) {
+        Section s;
+        s.sheet = "Not placed";
+        s.heading = "In the BOM, not placed";
+        s.info = {job + " - BOM part numbers that no placement on either side uses (PCB, hardware, lines whose references are not on the board)",
+                  "Not part of the SMT kit: check them and return what is not needed elsewhere.", basis};
+        s.lines = &sb.unused;
+        Col sq = seq; sq.pdf_width = 30;
+        Col pt = part; pt.pdf_width = 130;
+        Col d = desc; d.pdf_width = 236;
+        Col m = mfr; m.pdf_width = 100;
+        Col mp = mpn; mp.pdf_width = 130;
+        const Col bin{"Bin", 12, 50, Cell::Text, [](const SideBomLine& l) { return l.bin; }};
+        const Col back{"Returned", 9, 44, Cell::Tick, blank};
+        s.cols = {sq, pt, d, m, mp, bin, back};
+        s.summary = std::to_string(sb.unused.size()) + " part number(s)";
+        out.push_back(s);
+    }
+    return out;
+}
+
+std::string cell_text(const Col& c, const SideBomLine& l, int row) {
+    return c.get ? c.get(l) : std::to_string(row);
+}
+
+bool is_number(const std::string& s, double& v) {
+    if (s.empty()) return false;
+    char* e = nullptr;
+    v = std::strtod(s.c_str(), &e);
+    return e && *e == 0;
+}
+
+} // namespace
 
 // ------------------------------------------------------------------ xlsx --
 namespace {
 
-using sheet::Argb;
 using sheet::Book;
 using sheet::Style;
 using sheet::Value;
@@ -187,52 +353,44 @@ std::string sheet_name(const std::string& s) {   // Excel: max 31 chars, none of
     return o;
 }
 
-// one list sheet; returns the sheet index
-int list_sheet(Book& b, const Styles& st, const std::string& name, const std::string& heading, const std::vector<std::string>& info,
-               const std::vector<SideBomLine>& lines, const std::string& other_col, bool show_other, const std::string& footer) {
-    const int si = b.add_sheet(sheet_name(name));
+void list_sheet(Book& b, const Styles& st, const Section& sec, const std::string& footer) {
+    const int si = b.add_sheet(sheet_name(sec.sheet));
     auto& ws = b.sheets[si];
     int r = 0;
-    put(ws, r++, 0, heading, st.title);
-    for (auto& s : info) put(ws, r++, 0, s, st.info);
+    put(ws, r++, 0, sec.heading, st.title);
+    for (auto& s : sec.info) put(ws, r++, 0, s, st.info);
     ++r;
     const int head = r;
-    std::vector<std::string> cols = {"#", "Part number", "Type", "Description", "Manufacturer", "MPN", "Package", "Qty", "References"};
-    if (show_other) cols.push_back(other_col);
-    cols.push_back("Kitted");
-    for (size_t c = 0; c < cols.size(); ++c) put(ws, r, (int)c, cols[c], st.head);
+    for (size_t c = 0; c < sec.cols.size(); ++c) put(ws, r, (int)c, sec.cols[c].head, st.head);
     ++r;
-    int n = 0, total = 0;
-    for (auto& l : lines) {
+    int n = 0;
+    for (auto& l : *sec.lines) {
+        ++n;
         const uint32_t cs = l.unknown ? st.unknown : st.cell, cw = l.unknown ? st.unknown_wrap : st.cell_wrap;
-        int c = 0;
-        put_num(ws, r, c++, ++n, st.cell_num);
-        put(ws, r, c++, l.part, cs);
-        put(ws, r, c++, l.through_hole ? "TH" : "SMT", st.cell_num);
-        put(ws, r, c++, l.description, cw);
-        put(ws, r, c++, l.manufacturer, cs);
-        put(ws, r, c++, l.manf_pn, cs);
-        put(ws, r, c++, l.package, cs);
-        put_num(ws, r, c++, (double)l.refs.size(), st.cell_num);
-        put(ws, r, c++, sheet::compress_refs(l.refs, ", "), cw);
-        if (show_other) {
-            if (l.other_side_qty > 0) put_num(ws, r, c++, l.other_side_qty, st.both_mark);
-            else put(ws, r, c++, "", st.cell_num);
+        for (size_t c = 0; c < sec.cols.size(); ++c) {
+            const Col& col = sec.cols[c];
+            const std::string t = cell_text(col, l, n);
+            double v = 0;
+            switch (col.kind) {
+            case Cell::Text: put(ws, r, (int)c, t, cs); break;
+            case Cell::Wrap: put(ws, r, (int)c, t, cw); break;
+            case Cell::Center: case Cell::Tick: put(ws, r, (int)c, t, st.cell_num); break;
+            case Cell::Num:
+                if (is_number(t, v)) put_num(ws, r, (int)c, v, st.cell_num);
+                else put(ws, r, (int)c, t, st.cell_num);
+                break;
+            case Cell::OtherQty:
+                if (is_number(t, v)) put_num(ws, r, (int)c, v, st.both_mark);
+                else put(ws, r, (int)c, "", st.cell_num);
+                break;
+            }
         }
-        put(ws, r, c++, "", st.cell_num);
-        total += (int)l.refs.size();
         ++r;
     }
-    put(ws, r + 1, 0, std::to_string(lines.size()) + " line(s), " + std::to_string(total) + " placement(s)", st.info);
-    const double widths[] = {5, 22, 6, 38, 18, 22, 18, 6, 46, 10, 8};
-    for (size_t c = 0; c < cols.size(); ++c) {
-        double w = widths[std::min(c, sizeof widths / sizeof widths[0] - 1)];
-        if (cols[c] == "Kitted") w = 8;
-        if (cols[c] == other_col) w = 11;
-        ws.col((int)c).width = w;
-    }
+    put(ws, r + 1, 0, sec.summary, st.info);
+    for (size_t c = 0; c < sec.cols.size(); ++c) ws.col((int)c).width = sec.cols[c].xlsx_width;
     ws.freeze_rows = head + 1;
-    if (!lines.empty()) ws.autofilter.range = sheet::Range(head, 0, head + (int)lines.size(), (int)cols.size() - 1);
+    if (!sec.lines->empty()) ws.autofilter.range = sheet::Range(head, 0, head + (int)sec.lines->size(), (int)sec.cols.size() - 1);
     ws.print_orientation = 2;
     ws.print_fit_width = true;
     ws.print_footer = footer;
@@ -241,7 +399,6 @@ int list_sheet(Book& b, const Styles& st, const std::string& name, const std::st
     pt.scope = si;
     pt.formula = "'" + ws.name + "'!$" + std::to_string(head + 1) + ":$" + std::to_string(head + 1);
     b.names.push_back(pt);
-    return si;
 }
 
 } // namespace
@@ -251,24 +408,121 @@ std::vector<uint8_t> side_bom_xlsx(const SideBom& sb, const std::string& generat
     const Styles st = make_styles(b);
     const std::string job = sb.job.empty() ? std::string("Job") : sb.job;
     const std::string foot = "&L" + job + " - &A&RPage &P of &N";
-    const std::string basis = "Sides from: " + sb.basis + (generated_at.empty() ? "" : "   Generated: " + generated_at);
-    for (auto& g : sb.sides) {
-        std::vector<std::string> info = {job + " - parts for " + g.title() + (g.layer.empty() ? "" : "   (export layer: " + g.layer + ")"),
-                                         std::to_string(g.placements) + " placement(s). Qty is per board.", basis};
-        list_sheet(b, st, g.title(), "Kit list - " + g.title(), info, g.lines, "Other side", true, foot);
-    }
-    {
-        std::vector<std::string> info = {job + " - parts used on both sides: split the stock between the two bins",
-                                         "Qty = Side 1 placements; Other side = Side 2 placements. References are Side 1.", basis};
-        list_sheet(b, st, "Both sides", "Parts on both sides", info, sb.both, "Side 2 qty", true, foot);
-    }
-    if (!sb.dnp.empty()) {
-        std::vector<std::string> info = {job + " - do not populate (not kitted)", basis};
-        list_sheet(b, st, "DNP", "Do not populate", info, sb.dnp, "", false, foot);
-    }
+    for (const Section& s : sections(sb, generated_at)) list_sheet(b, st, s, foot);
     b.remove_sheet(0);   // the default empty "Sheet1"
     b.active_sheet = 0;
     return io::xlsx_write(b);
+}
+
+// ------------------------------------------------------------------- pdf --
+std::vector<uint8_t> side_bom_pdf(const SideBom& sb, const std::string& generated_at) {
+    using io::PdfWriter;
+    const double W = 792, H = 612, M = 36;            // Letter landscape, half-inch margins
+    const double fs = 8, lh = 9.6, pad = 3;           // table font, line height, cell padding
+    const double footer_y = H - 20, bottom = H - 44;  // last usable y for table rows (footer rule at H - 30)
+    const PdfWriter::Rgb ink = PdfWriter::rgb(0xFF202020), grey = PdfWriter::rgb(0xFF5A6270), rule = PdfWriter::rgb(0xFFB0B7C3);
+    const PdfWriter::Rgb head_fill = PdfWriter::rgb(0xFF2F5597), white = PdfWriter::rgb(0xFFFFFFFF);
+    const PdfWriter::Rgb unknown_fill = PdfWriter::rgb(0xFFFFF2CC), stripe = PdfWriter::rgb(0xFFF3F5F8), red = PdfWriter::rgb(0xFFC00000);
+    const std::string job = sb.job.empty() ? std::string("Job") : sb.job;
+
+    PdfWriter pdf;
+    pdf.set_info(job + " Kit List by Side", "PCB Plotter");
+    std::vector<std::string> page_section;   // footer label per page, filled in after layout
+
+    for (const Section& sec : sections(sb, generated_at)) {
+        std::vector<Col> cols;
+        for (auto& c : sec.cols) if (c.pdf_width > 0) cols.push_back(c);
+        double tw = 0;
+        for (auto& c : cols) tw += c.pdf_width;
+        const double scale = tw > W - 2 * M ? (W - 2 * M) / tw : 1.0;
+        for (auto& c : cols) c.pdf_width *= scale;
+
+        double y = 0;
+        auto header_row = [&]() {
+            double hh = 0;
+            std::vector<std::vector<std::string>> hl;
+            for (auto& c : cols) { hl.push_back(PdfWriter::wrap(c.head, c.pdf_width - 2 * pad, fs, true)); hh = std::max(hh, hl.back().size() * lh); }
+            hh += 2 * pad;
+            pdf.fill_rect(M, y, W - 2 * M, hh, head_fill);
+            double x = M;
+            for (size_t i = 0; i < cols.size(); ++i) {
+                for (size_t k = 0; k < hl[i].size(); ++k) pdf.text(x + pad, y + pad + fs + k * lh, fs, true, hl[i][k], white);
+                x += cols[i].pdf_width;
+            }
+            y += hh;
+        };
+        auto new_page = [&](bool first) {
+            pdf.begin_page(W, H);
+            page_section.push_back(sec.sheet);
+            y = M;
+            if (first) {
+                pdf.text(M, y + 14, 16, true, sec.heading, ink);
+                y += 22;
+                for (auto& s : sec.info) {
+                    for (auto& ln : PdfWriter::wrap(s, W - 2 * M, 9, false)) { pdf.text(M, y + 9, 9, false, ln, grey); y += 11.5; }
+                }
+                y += 6;
+            } else {
+                pdf.text(M, y + 10, 10, true, sec.heading + " (continued)", ink);
+                y += 16;
+            }
+            header_row();
+        };
+        new_page(true);
+        int n = 0;
+        for (auto& l : *sec.lines) {
+            ++n;
+            std::vector<std::vector<std::string>> cl;
+            size_t rows = 1;
+            for (auto& c : cols) {
+                const std::string t = cell_text(c, l, n);
+                cl.push_back(c.kind == Cell::Tick ? std::vector<std::string>{""} : PdfWriter::wrap(t, c.pdf_width - 2 * pad, fs, c.kind == Cell::OtherQty));
+                rows = std::max(rows, cl.back().size());
+            }
+            const double rh = rows * lh + 2 * pad;
+            if (y + rh > bottom) new_page(false);
+            if (l.unknown) pdf.fill_rect(M, y, W - 2 * M, rh, unknown_fill);
+            else if (n % 2 == 0) pdf.fill_rect(M, y, W - 2 * M, rh, stripe);
+            double x = M;
+            for (size_t i = 0; i < cols.size(); ++i) {
+                const Col& c = cols[i];
+                if (c.kind == Cell::Tick) {
+                    const double b = 8;
+                    pdf.stroke_rect(x + (c.pdf_width - b) / 2, y + pad + 1, b, b, 0.7, ink);
+                } else {
+                    for (size_t k = 0; k < cl[i].size(); ++k) {
+                        const std::string& t = cl[i][k];
+                        const bool centre = c.kind == Cell::Num || c.kind == Cell::Center || c.kind == Cell::OtherQty;
+                        const bool bold = c.kind == Cell::OtherQty;
+                        const double tx = centre ? x + (c.pdf_width - PdfWriter::text_width(t, fs, bold)) / 2 : x + pad;
+                        pdf.text(tx, y + pad + fs + k * lh, fs, bold, t, bold ? red : ink);
+                    }
+                }
+                x += c.pdf_width;
+                pdf.line(x, y, x, y + rh, 0.4, rule);
+            }
+            pdf.line(M, y, M, y + rh, 0.4, rule);
+            pdf.line(M, y + rh, W - M, y + rh, 0.4, rule);
+            y += rh;
+        }
+        if (sec.lines->empty()) {
+            pdf.text(M + pad, y + pad + fs, fs, false, "(none)", grey);
+            y += lh + 2 * pad;
+        }
+        if (y + 14 > bottom) new_page(false);
+        pdf.text(M, y + 12, 9, false, sec.summary, grey);
+    }
+
+    // footers now that the page count is known (same "Job - sheet ... Page n of N" as the workbook)
+    const int total = pdf.page_count();
+    for (int i = 0; i < total; ++i) {
+        pdf.set_page(i);
+        pdf.line(M, footer_y - 10, W - M, footer_y - 10, 0.4, rule);
+        pdf.text(M, footer_y, 8, false, job + " - " + page_section[(size_t)i], grey);
+        const std::string pg = "Page " + std::to_string(i + 1) + " of " + std::to_string(total);
+        pdf.text(W - M - PdfWriter::text_width(pg, 8, false), footer_y, 8, false, pg, grey);
+    }
+    return pdf.finish();
 }
 
 std::string side_bom_csv(const SideBom& sb) {
@@ -278,14 +532,17 @@ std::string side_bom_csv(const SideBom& sb) {
         for (char c : x) { if (c == '"') r += '"'; r += c; }
         return r + "\"";
     };
-    std::string o = "Side,Part number,Type,Description,Manufacturer,MPN,Package,Qty,References,Other side\r\n";
+    std::string o = "Side,Seq,Part number,Type,Description,Manufacturer,MPN,Package,Qty,References,Other side\r\n";
     for (auto& g : sb.sides)
         for (auto& l : g.lines)
-            o += q(g.title()) + "," + q(l.part) + "," + (l.through_hole ? "TH" : "SMT") + "," + q(l.description) + "," + q(l.manufacturer) + "," + q(l.manf_pn) + "," + q(l.package) + "," +
-                 std::to_string(l.refs.size()) + "," + q(sheet::compress_refs(l.refs, " ")) + "," + (l.other_side_qty ? std::to_string(l.other_side_qty) : "") + "\r\n";
+            o += q(g.title()) + "," + q(l.seq) + "," + q(l.part) + "," + (l.through_hole ? "TH" : "SMT") + "," + q(l.description) + "," + q(l.manufacturer) + "," +
+                 q(l.manf_pn) + "," + q(l.package) + "," + std::to_string(l.refs.size()) + "," + q(sheet::compress_refs(l.refs, " ")) + "," +
+                 (l.other_side_qty ? std::to_string(l.other_side_qty) : "") + "\r\n";
     for (auto& l : sb.dnp)
-        o += "DNP," + q(l.part) + ",," + q(l.description) + ",,," + q(l.package) + "," + std::to_string(l.refs.size()) + "," +
+        o += "DNP," + q(l.seq) + "," + q(l.part) + ",," + q(l.description) + ",,," + q(l.package) + "," + std::to_string(l.refs.size()) + "," +
              q(sheet::compress_refs(l.refs, " ")) + ",\r\n";
+    for (auto& l : sb.unused)
+        o += "Not placed," + q(l.seq) + "," + q(l.part) + ",," + q(l.description) + "," + q(l.manufacturer) + "," + q(l.manf_pn) + "," + q(l.package) + ",0,,\r\n";
     return o;
 }
 

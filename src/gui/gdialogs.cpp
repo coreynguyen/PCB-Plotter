@@ -3191,12 +3191,19 @@ void dlg_export_side_bom(HWND owner, Doc& d) {
         if (sl != std::wstring::npos) p = pp.substr(0, sl);
     }
     p = (p.empty() ? L"" : p + L"\\") + base + L".xlsx";
-    if (!ui::save_file_dialog(owner, L"Export Kit List by Side", {{L"Excel workbook (*.xlsx)", L"*.xlsx"}, {L"CSV (*.csv)", L"*.csv"}}, L"xlsx", p)) return;
-    const bool csv = p.size() > 4 && _wcsicmp(p.c_str() + p.size() - 4, L".csv") == 0;
+    // R35: PDF as well (printable, for whoever kits); the last format used is offered first next time
+    const bool last_pdf = app::ui_pref("KitListFormat", 0) == 1;   // 0 xlsx, 1 pdf, 2 csv
+    std::vector<ui::FileFilter> filters = {{L"Excel workbook (*.xlsx)", L"*.xlsx"}, {L"PDF (*.pdf)", L"*.pdf"}, {L"CSV (*.csv)", L"*.csv"}};
+    if (last_pdf) { std::swap(filters[0], filters[1]); p = p.substr(0, p.size() - 5) + L".pdf"; }
+    if (!ui::save_file_dialog(owner, L"Export Kit List by Side", filters, last_pdf ? L"pdf" : L"xlsx", p)) return;
+    auto ext_is = [&](const wchar_t* e) { const size_t n = wcslen(e); return p.size() > n && _wcsicmp(p.c_str() + p.size() - n, e) == 0; };
+    const bool csv = ext_is(L".csv"), pdf = ext_is(L".pdf");
+    app::set_ui_pref("KitListFormat", pdf ? 1 : csv ? 2 : 0);
     char tb[32]; std::time_t now = std::time(nullptr); std::strftime(tb, sizeof tb, "%Y-%m-%d %H:%M", std::localtime(&now));
     std::string err;
     bool ok;
     if (csv) { const std::string t = side_bom_csv(sb); ok = write_file(U(p), t.data(), t.size(), err); }
+    else if (pdf) { const std::vector<uint8_t> x = side_bom_pdf(sb, tb); ok = write_file(U(p), x.data(), x.size(), err); }
     else { const std::vector<uint8_t> x = side_bom_xlsx(sb, tb); ok = write_file(U(p), x.data(), x.size(), err); }
     if (!ok) { gui::toast("Could not save the kit list: " + err, gui::ToastKind::Error, 6.f); return; }
     const std::string path = U(p);
