@@ -91,8 +91,8 @@ static void live_tsv() {
         {"900002-01-01", "0", "1", "", "W1", "A01", "BRD-0002", "PCB", "PCB, TEST", "", "1", "EA", "", "", "t", "2026-01-01"},
         {"900002-01-01", "0", "10", "", "W1", "A02", "RES-1", "SMD", "RES\tTEST", "R1~R3", "3", "EA", "M-1", "MK", "t", "2026-01-01"},
         // R35: customer-supplied parts typed as part number SUPPLIED, bin X, real number only in the MPN column
-        {"900002-01-01", "0", "20", "", "W1", "X", "SUPPLIED", "MISCP", "NON-STOCKED CUSTOMER SUPPLIED PART", "U867", "1", "EA", "IS22TF64G-JCLA1", "ISSI", "t", "2026-01-01"},
-        {"900002-01-01", "0", "30", "", "W1", "X", "supplied", "MISCP", "NON-STOCKED CUSTOMER SUPPLIED PART", "U868", "1", "EA", "", "", "t", "2026-01-01"}};
+        {"900002-01-01", "0", "20", "", "W1", "X", "SUPPLIED", "MISCP", "NON-STOCKED CUSTOMER SUPPLIED PART", "U90", "1", "EA", "MPN-SUP-1", "MAKER", "t", "2026-01-01"},
+        {"900002-01-01", "0", "30", "", "W1", "X", "supplied", "MISCP", "NON-STOCKED CUSTOMER SUPPLIED PART", "U91", "1", "EA", "", "", "t", "2026-01-01"}};
     BomSource src;
     std::string err, tpl;
     CHECK(bom_source_from_bytes(m1_rows_to_tsv(m1_bom_headers(), rows), "M1 job 900002-01-01.tsv", src, err));
@@ -103,20 +103,20 @@ static void live_tsv() {
     CHECK(m1_job_id(p.text) == "900002-01-01");
     CHECK(p.lines.size() == 3 && p.lines[0].refs.size() == 3 && p.lines[0].description == "RES TEST");
     {
-        const BomLine* sup = line_with(p, "IS22TF64G-JCLA1");
-        CHECK(sup && sup->supplied && sup->refs.size() == 1 && sup->refs[0] == "U867");
+        const BomLine* sup = line_with(p, "MPN-SUP-1");
+        CHECK(sup && sup->supplied && sup->refs.size() == 1 && sup->refs[0] == "U90");
         const BomLine* none = line_with(p, "SUPPLIED-30");
         CHECK(none && none->supplied);
         CHECK(line_with(p, "SUPPLIED") == nullptr);
-        CHECK(has_issue(p, "using the MPN IS22TF64G-JCLA1", IssueSev::Info) && has_issue(p, "listed as SUPPLIED-30", IssueSev::Warning));
+        CHECK(has_issue(p, "using the MPN MPN-SUP-1", IssueSev::Info) && has_issue(p, "listed as SUPPLIED-30", IssueSev::Warning));
         Project prj;
-        for (const char* r : {"U867", "U868", "R1"}) { Component c; c.ref = r; c.feature = Feature::Component; prj.add_component(c); }
+        for (const char* r : {"U90", "U91", "R1"}) { Component c; c.ref = r; c.feature = Feature::Component; prj.add_component(c); }
         BomReport rep;
         CHECK(bom_apply(p, prj, opt, rep, err));
-        CHECK(prj.parts.count("IS22TF64G-JCLA1") && prj.parts["IS22TF64G-JCLA1"].bin == "SUPPLIED" && prj.parts["IS22TF64G-JCLA1"].manf_pn == "IS22TF64G-JCLA1");
-        CHECK(prj.parts["IS22TF64G-JCLA1"].manufacturer == "ISSI" && prj.parts["IS22TF64G-JCLA1"].line_item == "20");
+        CHECK(prj.parts.count("MPN-SUP-1") && prj.parts["MPN-SUP-1"].bin == "SUPPLIED" && prj.parts["MPN-SUP-1"].manf_pn == "MPN-SUP-1");
+        CHECK(prj.parts["MPN-SUP-1"].manufacturer == "MAKER" && prj.parts["MPN-SUP-1"].line_item == "20");
         CHECK(!prj.parts.count("SUPPLIED") && prj.parts.count("SUPPLIED-30") && prj.parts["SUPPLIED-30"].bin == "SUPPLIED");
-        if (Component* c = prj.find_ref("U867")) CHECK(c->number == "IS22TF64G-JCLA1"); else CHECK(false);
+        if (Component* c = prj.find_ref("U90")) CHECK(c->number == "MPN-SUP-1"); else CHECK(false);
     }
     std::string j;
     CHECK(m1_normalize_job_id("  123456-10-01 ", j) && j == "123456-10-01");
