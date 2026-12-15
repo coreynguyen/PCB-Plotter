@@ -87,7 +87,7 @@ int main() {
               back.sheets[2].name == "Both sides" && back.sheets[3].name == "DNP");
         bool found = false;
         for (int r = 0; r < back.sheets[1].nrows(); ++r)
-            if (back.display_text(1, r, 1) == "CAP-100N") found = back.display_text(1, r, 2) == "SMT" && back.display_text(1, r, 8).find("C1") == 0;
+            if (back.display_text(1, r, 2) == "CAP-100N") found = back.display_text(1, r, 3) == "SMT" && back.display_text(1, r, 9).find("C1") == 0;
         CHECK(found);
         const std::string csv = side_bom_csv(b);
         CHECK(csv.find("Side 2 (Top),,CAP-100N") != std::string::npos);
@@ -116,9 +116,13 @@ int main() {
         CHECK(io::xlsx_read(x, back, err));
         CHECK(back.sheet_count() == 5 && back.sheets[4].name == "Not placed");
         int hr = -1;
-        for (int r = 0; r < back.sheets[0].nrows() && hr < 0; ++r) if (back.display_text(0, r, 0) == "Seq") hr = r;
-        CHECK(hr > 0 && back.display_text(0, hr + 1, 0) == "10" && back.display_text(0, hr + 1, 1) == "IC-1");
-        CHECK(back.display_text(4, hr + 1, 1) == "PCB-REV-C");
+        for (int r = 0; r < back.sheets[0].nrows() && hr < 0; ++r) if (back.display_text(0, r, 1) == "Seq") hr = r;
+        CHECK(hr > 0 && back.display_text(0, hr + 1, 1) == "10" && back.display_text(0, hr + 1, 2) == "IC-1" && back.display_text(0, hr + 1, 0) == "\xE2\x98\x90");
+        {
+            int h4 = -1;
+            for (int r = 0; r < back.sheets[4].nrows() && h4 < 0; ++r) if (back.display_text(4, r, 1) == "Seq") h4 = r;
+            CHECK(h4 > 0 && back.display_text(4, h4 + 1, 2) == "PCB-REV-C");
+        }
         const std::string csv = side_bom_csv(b);
         CHECK(csv.find("Side 1 (Top),10,IC-1") != std::string::npos && csv.find("Not placed,40,RES-22K") != std::string::npos);
 
@@ -149,6 +153,50 @@ int main() {
         CHECK(pages >= 4);
         CHECK(t2.find("(Page " + std::to_string(pages) + " of " + std::to_string(pages) + ")") != std::string::npos);
         CHECK(t2.find("(continued\\))") != std::string::npos);
+    }
+    {   // R36: via-in-pad is not TH, "???" placeholder is no part number, test-point pads are not kitted
+        Project p;
+        Package cap; cap.name = "CAPC1005"; cap.smt = false;   // as an ODB++ import with vias under the pads left it
+        for (double x : {-0.5, 0.5}) { Pad d; d.pos = {x, 0}; d.w = 0.6; d.h = 0.6; d.drill = 0.125; cap.pads.push_back(d); }
+        p.packages[cap.name] = cap;
+        Package hdr; hdr.name = "HDR"; hdr.smt = false;
+        for (double x : {-1.27, 1.27}) { Pad d; d.pos = {x, 0}; d.w = 1.6; d.h = 1.6; d.drill = 1.0; hdr.pads.push_back(d); }
+        p.packages[hdr.name] = hdr;
+        Package tp; tp.name = "TP150"; tp.smt = true; { Pad d; d.w = d.h = 1.5; tp.pads.push_back(d); } p.packages[tp.name] = tp;
+        Package mt; mt.name = "MTG330"; mt.smt = false; { Pad d; d.w = d.h = 6; d.drill = 3.3; mt.pads.push_back(d); } p.packages[mt.name] = mt;
+        PartNumber c1; c1.number = "CAP-0402"; c1.package = "CAPC1005"; p.parts[c1.number] = c1;
+        PartNumber h1; h1.number = "HDR-2"; h1.package = "HDR"; p.parts[h1.number] = h1;
+        PartNumber ph; ph.number = "???"; ph.description = "SOME-OTHER-PART"; p.parts[ph.number] = ph;   // bogus placeholder part
+        auto add = [&](const char* ref, const char* num, const char* pkg, Side side) {
+            Component c; c.ref = ref; c.number = num; c.package = pkg; c.side = side; c.assigned_point = -1; p.add_component(c);
+        };
+        add("C1", "CAP-0402", "CAPC1005", Side::Top);
+        add("C2", "CAP-0402", "CAPC1005", Side::Bottom);
+        add("J1", "HDR-2", "HDR", Side::Top);
+        add("TP1", "???", "TP150", Side::Top);
+        add("TP2", "", "TP150", Side::Bottom);
+        add("MT1", "???", "MTG330", Side::Top);
+        add("U9", "???", "CAPC1005", Side::Top);   // a real part with no number stays visible as "???"
+        SideBom b = build_side_bom(p);
+        const SideBomLine* cap0 = nullptr; const SideBomLine* hdr0 = nullptr; const SideBomLine* unk = nullptr;
+        for (auto& l : b.sides[0].lines) { if (l.part == "CAP-0402") cap0 = &l; if (l.part == "HDR-2") hdr0 = &l; if (l.unknown) unk = &l; }
+        CHECK(cap0 && !cap0->through_hole && cap0->other_side_qty == 1);
+        CHECK(hdr0 && hdr0->through_hole);
+        CHECK(unk && unk->refs.size() == 1 && unk->refs[0] == "U9" && unk->description.find("SOME-OTHER-PART") == std::string::npos);
+        CHECK(b.pads_skipped == 2 && b.mech_skipped == 1);
+        CHECK(package_is_th(hdr) && !package_is_th(cap) && !package_is_th(tp));
+        // shared rows are filled in the workbook
+        const std::vector<uint8_t> x = side_bom_xlsx(b, "");
+        sheet::Book back;
+        std::string err;
+        CHECK(io::xlsx_read(x, back, err));
+        int row = -1;
+        for (int r = 0; r < back.sheets[0].nrows(); ++r) if (back.display_text(0, r, 2) == "CAP-0402") row = r;
+        CHECK(row > 0);
+        if (row > 0) {
+            const auto& st = back.styles.get(back.sheets[0].at(row, 2).style);
+            CHECK(st.fill.pattern == sheet::FillPattern::Solid && (st.fill.fg & 0xFFFFFF) == 0xDDEBF7);
+        }
     }
     {   // PDF writer: wrapping and WinAnsi
         using io::PdfWriter;

@@ -53,6 +53,7 @@ struct SideBom {
     std::vector<SideBomLine> unused;   // BOM part numbers no placement uses (refs empty)
     bool has_seq = false;              // some line carries a BOM sequence
     int mech_skipped = 0;              // drilled placements with no part number (mounting holes...): not listed
+    int pads_skipped = 0;              // R36: one-pad placements with no part number (test points, fiducials): not listed
     std::string basis;             // how the sides were decided (shown on the sheets)
     int unknown_refs = 0;          // placements without a part number
 };

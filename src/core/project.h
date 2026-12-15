@@ -184,6 +184,11 @@ int fid_scope_to_cpf(FiducialScope s);
 enum class Process : uint8_t { Auto = 0, SMT = 1, TH = 2, Hardware = 3, Other = 4 };
 const char* process_name(Process p);
 Process process_from_name(const std::string& s);
+// R36: smallest drill that is a component lead. Smaller holes inside a pad are vias (via-in-pad on dense
+// boards: ODB++ jobs put 0.1-0.3 mm vias under 0402/0603 pads), not a through-hole lead.
+constexpr double kMinLeadDrill = 0.35;
+// Through-hole package: a pad drilled for a lead; with no drilled pad at all, the package's own SMT flag.
+bool package_is_th(const Package& pk);
 
 // ---- BOM reconciliation state + data provenance (R10; REVIEW_V9 §11E/F/G, §19) ----
 // BomState is written by the BOM import only. NotChecked = no BOM imported yet.
