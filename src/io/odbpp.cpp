@@ -1456,8 +1456,9 @@ bool import_odbpp(const std::string& path, Project& prj, const CadImportOptions&
                 hit[oc.pkg].resize(pins.size(), 0); hd[oc.pkg].resize(pins.size(), 0.0);
                 ++inst[oc.pkg];
                 for (size_t q = 0; q < pins.size(); ++q) {
+                    // R36: a hole smaller than a lead (a via in the pad) does not make the pin through-hole
                     double d = hole_at(local_to_abs(pins[q].pos, oc.c.pos, oc.c.rot, oc.c.bottom));
-                    if (d > 0) { ++hit[oc.pkg][q]; hd[oc.pkg][q] = std::max(hd[oc.pkg][q], d); }
+                    if (d >= kMinLeadDrill) { ++hit[oc.pkg][q]; hd[oc.pkg][q] = std::max(hd[oc.pkg][q], d); }
                 }
             } else {
                 std::string name = "ODBPKG" + std::to_string(oc.pkg);
@@ -1470,6 +1471,7 @@ bool import_odbpp(const std::string& path, Project& prj, const CadImportOptions&
                         p.pos = abs_to_local(t.pos, oc.c.pos, oc.c.rot, oc.c.bottom);
                         p.w = p.h = 0.5;
                         p.drill = hole_at(t.pos);
+                        if (p.drill < kMinLeadDrill) p.drill = 0;
                         P.pins.push_back(p);
                     }
                     derived_done[name] = b.add_package(P);

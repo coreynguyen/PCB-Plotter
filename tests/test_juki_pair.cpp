@@ -53,7 +53,9 @@ int main() {
         CHECK(sb.basis == "linked layers");
         CHECK(sb.sides[0].layer == kSmdSide1 && sb.sides[1].layer == kSmdSide2);
         CHECK(sb.sides[0].lines.size() == sb.sides[1].lines.size() && !sb.sides[0].lines.empty());
-        CHECK(sb.unknown_refs == 0);   // program component names are part numbers
+        int placeholder = 0;   // R36: a component named "???" is the placeholder for "no part number"
+        for (auto& c : p.comps) if (c.feature == Feature::Component && c.number == "???") ++placeholder;
+        CHECK(sb.unknown_refs <= placeholder);   // program component names are part numbers
     } else std::printf("note: %s missing, pair import not tested\n", src.string().c_str());
     fs::remove_all(d);
     std::printf("test_juki_pair: %d passed, %d failed\n", g_pass, g_fail);

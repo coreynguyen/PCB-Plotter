@@ -209,6 +209,14 @@ Process process_from_name(const std::string& s0) {
     if (s == "OTHER") return Process::Other;
     return Process::Auto;
 }
+bool package_is_th(const Package& pk) {
+    bool drilled = false;
+    for (const Pad& pd : pk.pads) {
+        if (pd.drill >= kMinLeadDrill) return true;
+        if (pd.drill > 0) drilled = true;
+    }
+    return drilled ? false : !pk.smt;
+}
 Process Project::process_of(const Component& c) const {
     if (c.process != Process::Auto) return c.process;
     if (const PartNumber* pn = part_of(c)) {
@@ -216,8 +224,7 @@ Process Project::process_of(const Component& c) const {
         if (p != Process::Auto) return p;
     }
     if (const Package* pk = package_of(c)) {
-        if (!pk->smt) return Process::TH;
-        for (const Pad& pd : pk->pads) if (pd.drill > 0) return Process::TH;
+        if (package_is_th(*pk)) return Process::TH;
     }
     return Process::SMT;
 }

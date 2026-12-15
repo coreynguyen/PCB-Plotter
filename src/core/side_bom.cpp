@@ -100,12 +100,20 @@ SideBom build_side_bom(const Project& p) {
         const PartNumber* pn = p.part_of(c);
         const Package* pk = p.package_of(c);
         const std::string pkg = pk ? pk->name : c.package;
-        const std::string number = trimmed(c.number);
+        std::string number = trimmed(c.number);
+        if (number == "???") number.clear();   // R36: the placeholder some imports write is no part number
         const bool bom_dnp = c.dnp && number.empty();
-        const bool th = pk && !pk->smt;
+        // R36: the part's process (BOM class, component override) first, then the package; a via in a pad
+        // no longer makes an 0402 "TH"
+        const bool th = p.process_of(c) == Process::TH;
         if (th && number.empty() && !c.dnp) {   // mounting hole / mechanical: nothing to kit
             --out.sides[s].placements;
             ++out.mech_skipped;
+            continue;
+        }
+        if (number.empty() && !c.dnp && pk && pk->pads.size() <= 1) {   // test point / fiducial pad: nothing to kit
+            --out.sides[s].placements;
+            ++out.pads_skipped;
             continue;
         }
         if (bom_dnp || c.bom_state == BomState::Dnp) {
@@ -162,7 +170,7 @@ SideBom build_side_bom(const Project& p) {
         if (c.feature == Feature::Component) used.insert(trimmed(c.number));
     for (auto& [k, pn] : p.parts) {
         const std::string number = trimmed(pn.number.empty() ? k : pn.number);
-        if (number.empty() || used.count(number) || used.count(trimmed(k)) || upper(number) == "DNP") continue;
+        if (number.empty() || used.count(number) || used.count(trimmed(k)) || upper(number) == "DNP" || number == "???" || upper(number) == "SUPPLIED") continue;   // placeholders, not parts
         SideBomLine l;
         l.part = number;
         l.description = pn.description;
@@ -203,6 +211,7 @@ struct Section {
     const std::vector<SideBomLine>* lines = nullptr;
     std::vector<Col> cols;
     std::string summary;   // under the table
+    bool shade_shared = false;   // R36: rows also used on the other side get a fill
 };
 
 std::string qty_text(const SideBomLine& l) { return std::to_string(l.refs.size()); }
@@ -224,9 +233,9 @@ std::vector<Section> sections(const SideBom& sb, const std::string& generated_at
     const Col pkg{"Package", 18, 66, Cell::Text, [](const SideBomLine& l) { return l.package; }};
     const Col qty{"Qty", 6, 26, Cell::Num, qty_text};
     const Col refs{"References", 46, 136, Cell::Wrap, refs_text};
-    const Col kitted{"Kitted", 8, 34, Cell::Tick, blank};
+    const Col kitted{"Kitted", 7, 34, Cell::Tick, blank};   // R36: first column, a box to tick
     auto side_cols = [&](const std::string& other) {
-        return std::vector<Col>{seq, part, type, desc, mfr, mpn, pkg, qty, refs, Col{other, 11, 36, Cell::OtherQty, other_text}, kitted};
+        return std::vector<Col>{kitted, seq, part, type, desc, mfr, mpn, pkg, qty, refs, Col{other, 11, 36, Cell::OtherQty, other_text}};
     };
     auto count = [](const std::vector<SideBomLine>& v) {
         int t = 0;
@@ -239,9 +248,14 @@ std::vector<Section> sections(const SideBom& sb, const std::string& generated_at
         s.sheet = g.title();
         s.heading = "Kit list - " + g.title();
         s.info = {job + " - parts for " + g.title() + (g.layer.empty() ? "" : "   (export layer: " + g.layer + ")"),
-                  std::to_string(g.placements) + " placement(s). Qty is per board.", basis};
+                  std::to_string(g.placements) + " placement(s). Qty is per board. Blue rows: also used on the other side (split the stock).",
+                  basis};
+        if (sb.mech_skipped || sb.pads_skipped)
+            s.info.push_back("Not listed (no part number): " + std::to_string(sb.pads_skipped) + " test point / fiducial pad(s), " +
+                             std::to_string(sb.mech_skipped) + " mounting hole(s).");
         s.lines = &g.lines;
         s.cols = side_cols("Other side");
+        s.shade_shared = true;
         s.summary = count(g.lines);
         out.push_back(s);
     }
@@ -285,7 +299,7 @@ std::vector<Section> sections(const SideBom& sb, const std::string& generated_at
         Col mp = mpn; mp.pdf_width = 130;
         const Col bin{"Bin", 12, 50, Cell::Text, [](const SideBomLine& l) { return l.bin; }};
         const Col back{"Returned", 9, 44, Cell::Tick, blank};
-        s.cols = {sq, pt, d, m, mp, bin, back};
+        s.cols = {back, sq, pt, d, m, mp, bin};
         s.summary = std::to_string(sb.unused.size()) + " part number(s)";
         out.push_back(s);
     }
@@ -314,6 +328,7 @@ using sheet::Value;
 
 struct Styles {
     uint32_t title, info, head, cell, cell_num, cell_wrap, unknown, unknown_wrap, both_mark;
+    uint32_t sh_cell, sh_num, sh_wrap, sh_mark, tick, sh_tick;   // R36: shared-row fill, tick box
 };
 
 Styles make_styles(Book& b) {
@@ -332,6 +347,13 @@ Styles make_styles(Book& b) {
     Style u = c; u.fill = {sheet::FillPattern::Solid, 0xFFFFF2CC, 0}; st.unknown = b.styles.intern(u);
     Style uw = u; uw.wrap = true; st.unknown_wrap = b.styles.intern(uw);
     Style bm = n; bm.font.bold = true; bm.font.color = 0xFFC00000; st.both_mark = b.styles.intern(bm);
+    const sheet::Fill blue{sheet::FillPattern::Solid, 0xFFDDEBF7, 0};
+    Style sc = c; sc.fill = blue; st.sh_cell = b.styles.intern(sc);
+    Style sn = n; sn.fill = blue; st.sh_num = b.styles.intern(sn);
+    Style sw = w; sw.fill = blue; st.sh_wrap = b.styles.intern(sw);
+    Style sm = bm; sm.fill = blue; st.sh_mark = b.styles.intern(sm);
+    Style tk = n; tk.font.size = 14; tk.valign = sheet::VAlign::Center; st.tick = b.styles.intern(tk);
+    Style stk = tk; stk.fill = blue; st.sh_tick = b.styles.intern(stk);
     return st;
 }
 
@@ -366,7 +388,9 @@ void list_sheet(Book& b, const Styles& st, const Section& sec, const std::string
     int n = 0;
     for (auto& l : *sec.lines) {
         ++n;
-        const uint32_t cs = l.unknown ? st.unknown : st.cell, cw = l.unknown ? st.unknown_wrap : st.cell_wrap;
+        const bool sh = sec.shade_shared && l.other_side_qty > 0 && !l.unknown;
+        const uint32_t cs = l.unknown ? st.unknown : sh ? st.sh_cell : st.cell, cw = l.unknown ? st.unknown_wrap : sh ? st.sh_wrap : st.cell_wrap;
+        const uint32_t cn = sh ? st.sh_num : st.cell_num;
         for (size_t c = 0; c < sec.cols.size(); ++c) {
             const Col& col = sec.cols[c];
             const std::string t = cell_text(col, l, n);
@@ -374,14 +398,15 @@ void list_sheet(Book& b, const Styles& st, const Section& sec, const std::string
             switch (col.kind) {
             case Cell::Text: put(ws, r, (int)c, t, cs); break;
             case Cell::Wrap: put(ws, r, (int)c, t, cw); break;
-            case Cell::Center: case Cell::Tick: put(ws, r, (int)c, t, st.cell_num); break;
+            case Cell::Center: put(ws, r, (int)c, t, cn); break;
+            case Cell::Tick: put(ws, r, (int)c, "\xE2\x98\x90", sh ? st.sh_tick : st.tick); break;   // U+2610 ballot box
             case Cell::Num:
-                if (is_number(t, v)) put_num(ws, r, (int)c, v, st.cell_num);
-                else put(ws, r, (int)c, t, st.cell_num);
+                if (is_number(t, v)) put_num(ws, r, (int)c, v, cn);
+                else put(ws, r, (int)c, t, cn);
                 break;
             case Cell::OtherQty:
-                if (is_number(t, v)) put_num(ws, r, (int)c, v, st.both_mark);
-                else put(ws, r, (int)c, "", st.cell_num);
+                if (is_number(t, v)) put_num(ws, r, (int)c, v, sh ? st.sh_mark : st.both_mark);
+                else put(ws, r, (int)c, "", cn);
                 break;
             }
         }
@@ -423,6 +448,7 @@ std::vector<uint8_t> side_bom_pdf(const SideBom& sb, const std::string& generate
     const PdfWriter::Rgb ink = PdfWriter::rgb(0xFF202020), grey = PdfWriter::rgb(0xFF5A6270), rule = PdfWriter::rgb(0xFFB0B7C3);
     const PdfWriter::Rgb head_fill = PdfWriter::rgb(0xFF2F5597), white = PdfWriter::rgb(0xFFFFFFFF);
     const PdfWriter::Rgb unknown_fill = PdfWriter::rgb(0xFFFFF2CC), stripe = PdfWriter::rgb(0xFFF3F5F8), red = PdfWriter::rgb(0xFFC00000);
+    const PdfWriter::Rgb shared_fill = PdfWriter::rgb(0xFFDDEBF7);
     const std::string job = sb.job.empty() ? std::string("Job") : sb.job;
 
     PdfWriter pdf;
@@ -482,6 +508,7 @@ std::vector<uint8_t> side_bom_pdf(const SideBom& sb, const std::string& generate
             const double rh = rows * lh + 2 * pad;
             if (y + rh > bottom) new_page(false);
             if (l.unknown) pdf.fill_rect(M, y, W - 2 * M, rh, unknown_fill);
+            else if (sec.shade_shared && l.other_side_qty > 0) pdf.fill_rect(M, y, W - 2 * M, rh, shared_fill);
             else if (n % 2 == 0) pdf.fill_rect(M, y, W - 2 * M, rh, stripe);
             double x = M;
             for (size_t i = 0; i < cols.size(); ++i) {
